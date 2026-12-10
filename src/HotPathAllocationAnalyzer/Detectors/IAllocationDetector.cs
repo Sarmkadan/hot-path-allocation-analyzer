@@ -39,6 +39,18 @@ internal sealed class AllocationFinding
     public Diagnostic ToDiagnostic() => Diagnostic.Create(Descriptor, Location, Properties, Arguments);
 }
 
+/// <summary>Analyzer options that change which operations are reported as allocations.</summary>
+internal readonly struct DetectionOptions
+{
+    public DetectionOptions(bool enumHasFlagAllocates)
+    {
+        EnumHasFlagAllocates = enumHasFlagAllocates;
+    }
+
+    /// <summary>True when <c>Enum.HasFlag</c> is reported; false (default) treats it as non-allocating.</summary>
+    public bool EnumHasFlagAllocates { get; }
+}
+
 /// <summary>
 /// Inspects one operation and yields the hidden heap allocations it causes. Detectors are stateless and are
 /// reused both for direct [HotPath] analysis and for the transitive call walker.
@@ -49,5 +61,5 @@ internal interface IAllocationDetector
     ImmutableArray<OperationKind> Kinds { get; }
 
     /// <summary>Returns the allocations caused by <paramref name="operation"/>.</summary>
-    IEnumerable<AllocationFinding> Detect(IOperation operation);
+    IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options);
 }

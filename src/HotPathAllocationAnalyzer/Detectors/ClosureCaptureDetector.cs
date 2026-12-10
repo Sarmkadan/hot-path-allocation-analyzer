@@ -15,7 +15,7 @@ internal sealed class ClosureCaptureDetector : IAllocationDetector
 {
     public ImmutableArray<OperationKind> Kinds { get; } = ImmutableArray.Create(OperationKind.DelegateCreation);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         var creation = (IDelegateCreationOperation)operation;
         switch (creation.Target)

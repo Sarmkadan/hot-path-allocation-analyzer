@@ -14,11 +14,11 @@ internal sealed class BoxingDetector : IAllocationDetector
 {
     public ImmutableArray<OperationKind> Kinds { get; } = ImmutableArray.Create(OperationKind.Conversion, OperationKind.Invocation);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         if (operation is IConversionOperation conversion)
         {
-            var finding = FromConversion(conversion);
+            var finding = FromConversion(conversion, options);
             if (finding is not null)
             {
                 yield return finding;
@@ -26,7 +26,7 @@ internal sealed class BoxingDetector : IAllocationDetector
         }
         else if (operation is IInvocationOperation invocation)
         {
-            var finding = FromReceiver(invocation);
+            var finding = FromReceiver(invocation, options);
             if (finding is not null)
             {
                 yield return finding;
@@ -34,9 +34,15 @@ internal sealed class BoxingDetector : IAllocationDetector
         }
     }
 
-    private static AllocationFinding? FromConversion(IConversionOperation conversion)
+    private static AllocationFinding? FromConversion(IConversionOperation conversion, DetectionOptions options)
     {
         if (conversion.Language != LanguageNames.CSharp || !conversion.GetConversion().IsBoxing)
+        {
+            return null;
+        }
+
+        // The argument of Enum.HasFlag is typed Enum, but the JIT intrinsic never boxes it.
+        if (!options.EnumHasFlagAllocates && conversion.Parent is IArgumentOperation { Parent: IInvocationOperation call } && IsEnumHasFlag(call.TargetMethod))
         {
             return null;
         }
@@ -63,7 +69,7 @@ internal sealed class BoxingDetector : IAllocationDetector
             properties);
     }
 
-    private static AllocationFinding? FromReceiver(IInvocationOperation invocation)
+    private static AllocationFinding? FromReceiver(IInvocationOperation invocation, DetectionOptions options)
     {
         var receiverType = invocation.Instance?.Type;
         var method = invocation.TargetMethod;
@@ -78,12 +84,35 @@ internal sealed class BoxingDetector : IAllocationDetector
             return null;
         }
 
+        if (IsEnumHasFlag(method) && !options.EnumHasFlagAllocates)
+        {
+            return null;
+        }
+
+        if (declaring.SpecialType == SpecialType.System_Object && method.Name == "GetType")
+        {
+            // GetType is non-virtual, so the receiver is boxed even when it is a type parameter constrained to a struct.
+            return new AllocationFinding(
+                Descriptors.Boxing,
+                invocation.Instance!.Syntax.GetLocation(),
+                "boxing",
+                ["GetType() on a struct always boxes the receiver; use typeof(...) or a generic type check instead"]);
+        }
+        else if (receiverType is ITypeParameterSymbol)
+        {
+            // Constrained calls on a type parameter (T.Equals, T.GetHashCode) do not box at the call site.
+            return null;
+        }
+
         return new AllocationFinding(
             Descriptors.Boxing,
             invocation.Instance!.Syntax.GetLocation(),
             "boxing",
             [$"calling '{declaring.Name}.{method.Name}' on '{receiverType.Name}' boxes the receiver; override it on the struct or avoid the call"]);
     }
+
+    private static bool IsEnumHasFlag(IMethodSymbol method) =>
+        method.Name == "HasFlag" && method.ContainingType.SpecialType == SpecialType.System_Enum;
 
     private static ImmutableDictionary<string, string?>? GenericConstraintProperties(IConversionOperation conversion)
     {

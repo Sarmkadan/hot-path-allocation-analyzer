@@ -36,13 +36,15 @@ internal sealed class TransitiveAllocationWalker
     private readonly Compilation _compilation;
     private readonly IReadOnlyList<IAllocationDetector> _detectors;
     private readonly int _maxDepth;
+    private readonly DetectionOptions _options;
     private readonly ConcurrentDictionary<IMethodSymbol, AllocationPath?> _cache = new(SymbolEqualityComparer.Default);
 
-    public TransitiveAllocationWalker(Compilation compilation, IReadOnlyList<IAllocationDetector> detectors, int maxDepth)
+    public TransitiveAllocationWalker(Compilation compilation, IReadOnlyList<IAllocationDetector> detectors, int maxDepth, DetectionOptions options)
     {
         _compilation = compilation;
         _detectors = detectors;
         _maxDepth = maxDepth;
+        _options = options;
     }
 
     /// <summary>Returns the method a call operation targets when it is eligible for transitive analysis.</summary>
@@ -104,7 +106,7 @@ internal sealed class TransitiveAllocationWalker
                     continue;
                 }
 
-                var finding = detector.Detect(operation).FirstOrDefault();
+                var finding = detector.Detect(operation, _options).FirstOrDefault();
                 if (finding is not null)
                 {
                     return new AllocationPath(ImmutableArray.Create(method), finding.Kind);

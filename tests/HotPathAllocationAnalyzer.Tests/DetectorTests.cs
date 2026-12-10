@@ -177,6 +177,68 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Boxing_ConstrainedStructTypeParameterEqualsAndHashCode_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public int Hash<T>(T a) where T : struct => a.GetHashCode();
+
+                [HotPath]
+                public bool Same<T>(T a, T b) where T : struct, IEquatable<T> => a.Equals(b);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Boxing_EnumHasFlag_IsCleanByDefault()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public enum Flags { None, A = 1, B = 2 }
+
+                [HotPath]
+                public bool Has(Flags f) => f.HasFlag(Flags.A);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Boxing_EnumHasFlag_ReportedWhenOptionEnabled()
+    {
+        const string config = """
+            root = true
+
+            [*.cs]
+            hot_path_allocation.enum_hasflag_allocates = true
+            """;
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public enum Flags { None, A = 1, B = 2 }
+
+                [HotPath]
+                public bool Has(Flags f) => f.HasFlag(Flags.A);
+            """), config);
+
+        Assert.Contains(
+            diagnostics,
+            d => d.Id == "HPA002" && d.GetMessage(CultureInfo.InvariantCulture).Contains("'Enum.HasFlag'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Boxing_GetTypeOnStruct_ReportsDedicatedHint()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Wrap("""
+                public struct Plain { public int A; }
+
+                [HotPath]
+                public string Name(Plain p) => p.GetType().Name;
+            """)));
+
+        Assert.Equal("HPA002", diagnostic.Id);
+        Assert.Contains("GetType() on a struct always boxes", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ParamsArray_ExpandedCall_ReportsHpa003WithCount()
     {
         var diagnostics = await AnalyzeAsync(Wrap("""

@@ -15,7 +15,7 @@ internal sealed class EnumeratorBoxingDetector : IAllocationDetector
 {
     public ImmutableArray<OperationKind> Kinds { get; } = ImmutableArray.Create(OperationKind.Loop);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         if (operation is not IForEachLoopOperation { IsAsynchronous: false } loop ||
             loop.Syntax is not CommonForEachStatementSyntax syntax ||

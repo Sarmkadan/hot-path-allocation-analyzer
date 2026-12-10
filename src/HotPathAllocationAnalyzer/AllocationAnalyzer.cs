@@ -44,7 +44,7 @@ public sealed class AllocationAnalyzer : DiagnosticAnalyzer
             context.RegisterOperationAction(c => RunDetector(c, detector), detector.Kinds);
         }
 
-        var walkers = new System.Collections.Concurrent.ConcurrentDictionary<int, TransitiveAllocationWalker>();
+        var walkers = new System.Collections.Concurrent.ConcurrentDictionary<(int MaxDepth, bool EnumHasFlagAllocates), TransitiveAllocationWalker>();
         var compilation = context.Compilation;
         context.RegisterOperationAction(
             c =>
@@ -67,8 +67,9 @@ public sealed class AllocationAnalyzer : DiagnosticAnalyzer
                     return;
                 }
 
-                var maxDepth = HotPathContext.GetMaxDepth(c.Options, tree);
-                var walker = walkers.GetOrAdd(maxDepth, d => new TransitiveAllocationWalker(compilation, s_detectors, d));
+                var detection = HotPathContext.GetDetectionOptions(c.Options, tree);
+                var key = (HotPathContext.GetMaxDepth(c.Options, tree), detection.EnumHasFlagAllocates);
+                var walker = walkers.GetOrAdd(key, k => new TransitiveAllocationWalker(compilation, s_detectors, k.MaxDepth, detection));
                 var path = walker.Find(callee, c.CancellationToken);
                 if (path is not null)
                 {
@@ -90,7 +91,8 @@ public sealed class AllocationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        foreach (var finding in detector.Detect(context.Operation))
+        var options = HotPathContext.GetDetectionOptions(context.Options, context.Operation.Syntax.SyntaxTree);
+        foreach (var finding in detector.Detect(context.Operation, options))
         {
             context.ReportDiagnostic(finding.ToDiagnostic());
         }

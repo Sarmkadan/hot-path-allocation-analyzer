@@ -14,7 +14,7 @@ internal sealed class ParamsArrayDetector : IAllocationDetector
 {
     public ImmutableArray<OperationKind> Kinds { get; } = ImmutableArray.Create(OperationKind.Invocation, OperationKind.ObjectCreation);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         var (method, arguments) = operation switch
         {

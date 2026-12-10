@@ -16,7 +16,7 @@ internal sealed class AsyncStateMachineDetector : IAllocationDetector
     public ImmutableArray<OperationKind> Kinds { get; } =
         ImmutableArray.Create(OperationKind.MethodBody, OperationKind.LocalFunction, OperationKind.AnonymousFunction);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         IMethodSymbol? method = operation switch
         {

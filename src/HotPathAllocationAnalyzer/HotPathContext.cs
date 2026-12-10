@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using HotPathAllocationAnalyzer.Detectors;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -21,6 +22,7 @@ internal static class HotPathContext
     public const string TransitiveOption = "hot_path_allocation.transitive";
     public const string MaxDepthOption = "hot_path_allocation.max_depth";
     public const int DefaultMaxDepth = 4;
+    public const string EnumHasFlagAllocatesOption = "hot_path_allocation.enum_hasflag_allocates";
 
     /// <summary>Resolves the annotation that applies to <paramref name="symbol"/>, walking accessors, local functions and containing types.</summary>
     public static HotPathLevel GetLevel(ISymbol? symbol)
@@ -56,6 +58,17 @@ internal static class HotPathContext
         }
 
         return false;
+    }
+
+    public static DetectionOptions GetDetectionOptions(AnalyzerOptions options, SyntaxTree tree)
+    {
+        var config = options.AnalyzerConfigOptionsProvider.GetOptions(tree);
+        var enumHasFlagAllocates =
+            (config.TryGetValue(EnumHasFlagAllocatesOption, out var value) ||
+             options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue(EnumHasFlagAllocatesOption, out value)) &&
+            string.Equals(value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+        return new DetectionOptions(enumHasFlagAllocates);
     }
 
     public static int GetMaxDepth(AnalyzerOptions options, SyntaxTree tree)

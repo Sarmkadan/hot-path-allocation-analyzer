@@ -18,7 +18,7 @@ internal sealed class InterpolationDetector : IAllocationDetector
     public ImmutableArray<OperationKind> Kinds { get; } =
         ImmutableArray.Create(OperationKind.InterpolatedString, OperationKind.InterpolatedStringAppendFormatted, OperationKind.Binary);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         if (operation.ConstantValue.HasValue)
         {

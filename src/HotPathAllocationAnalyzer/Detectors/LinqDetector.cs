@@ -10,7 +10,7 @@ internal sealed class LinqDetector : IAllocationDetector
 {
     public ImmutableArray<OperationKind> Kinds { get; } = ImmutableArray.Create(OperationKind.Invocation);
 
-    public IEnumerable<AllocationFinding> Detect(IOperation operation)
+    public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
         var method = ((IInvocationOperation)operation).TargetMethod;
         var type = method.ContainingType;
