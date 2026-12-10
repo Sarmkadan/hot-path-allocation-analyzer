@@ -1,0 +1,351 @@
+using System.Globalization;
+using static HotPathAllocationAnalyzer.Tests.AnalyzerVerifier;
+
+namespace HotPathAllocationAnalyzer.Tests;
+
+public class DetectorTests
+{
+    private static string Wrap(string members) => $$"""
+        using System;
+        using System.Collections.Generic;
+        using System.Linq;
+        using System.Threading.Tasks;
+        using HotPathAllocation;
+
+        public class Subject
+        {
+        {{members}}
+        }
+        """;
+
+    [Fact]
+    public async Task Closure_CapturingLocal_ReportsHpa001WithCapturedName()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public Func<int, int> Make(int offset) => x => x + offset;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA001", diagnostic.Id);
+        Assert.Contains("'offset'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Closure_CapturingThis_ReportsThis()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private int _gain = 2;
+
+                [HotPath]
+                public Func<int, int> Make() => x => x * _gain;
+            """));
+
+        Assert.Contains("'this'", Assert.Single(diagnostics).GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Closure_StaticLambdaOrNoCapture_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public int Run()
+                {
+                    const int k = 3;
+                    Func<int, int> a = static x => x + 1;
+                    Func<int, int> b = x => { var y = x * k; return y; };
+                    return a(1) + b(2);
+                }
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Closure_InstanceMethodGroup_ReportsDelegateAllocation()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private int Twice(int x) => x * 2;
+
+                [HotPath]
+                public Func<int, int> Make() => Twice;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA001", diagnostic.Id);
+        Assert.Contains("delegate", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Closure_StaticMethodGroup_IsCleanOnCSharp11ButReportedOnCSharp10()
+    {
+        var source = Wrap("""
+                private static int Twice(int x) => x * 2;
+
+                [HotPath]
+                public Func<int, int> Make() => Twice;
+            """);
+
+        Assert.Empty(await IdsAsync(source));
+        Assert.Equal(["HPA001"], await IdsAsync(source, languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp10));
+    }
+
+    [Fact]
+    public async Task UnannotatedMethod_IsNeverReported()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public string Cold(int value, IEnumerable<int> items)
+                {
+                    object boxed = value;
+                    Func<int> f = () => value;
+                    return $"{value}" + items.Count() + boxed;
+                }
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task HotPathOnType_AppliesToAllMembers()
+    {
+        var ids = await IdsAsync("""
+            using HotPathAllocation;
+
+            [HotPath]
+            public struct Mixer
+            {
+                public object Box(int value) => value;
+                public int Property { get { object o = 1; return (int)o; } }
+            }
+            """);
+
+        Assert.Equal(["HPA002", "HPA002"], ids);
+    }
+
+    [Fact]
+    public async Task Boxing_ValueTypeToObject_ReportsHpa002()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public object Box(float sample) => sample;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA002", diagnostic.Id);
+        Assert.Contains("'float' is converted to 'object'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_StructToInterface_ReportsHpa002()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public struct Gain : IComparable<Gain> { public int CompareTo(Gain other) => 0; }
+
+                [HotPath]
+                public IComparable<Gain> AsInterface(Gain g) => g;
+            """));
+
+        Assert.Equal(["HPA002"], ids);
+    }
+
+    [Fact]
+    public async Task Boxing_NonOverriddenObjectMethodOnStruct_ReportsReceiverBoxing()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public struct Plain { public int A; }
+
+                [HotPath]
+                public int Hash(Plain p) => p.GetHashCode();
+            """));
+
+        Assert.Contains("boxes the receiver", Assert.Single(diagnostics).GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_GenericConstrainedCall_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public struct Gain : IComparable<Gain> { public int CompareTo(Gain other) => 0; }
+
+                private static int Compare<T>(T a, T b) where T : IComparable<T> => a.CompareTo(b);
+
+                [HotPath]
+                public int Run(Gain a, Gain b) => Compare(a, b);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task ParamsArray_ExpandedCall_ReportsHpa003WithCount()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static int Sum(params int[] values) => values.Length;
+
+                [HotPath]
+                public int Run() => Sum(1, 2, 3);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA003", diagnostic.Id);
+        Assert.Contains("3 argument(s)", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ParamsArray_EmptyOrExplicitArray_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private static readonly int[] s_cached = [1, 2];
+                private static int Sum(params int[] values) => values.Length;
+
+                [HotPath]
+                public int Run() => Sum() + Sum(s_cached);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task ParamsArray_ParamsSpan_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private static int Sum(params ReadOnlySpan<int> values) => values.Length;
+
+                [HotPath]
+                public int Run() => Sum(1, 2, 3);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Linq_MethodAndQuerySyntax_ReportHpa004()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public int Run(int[] data)
+                {
+                    var a = data.Sum();
+                    var b = (from x in data where x > 0 select x).Count();
+                    return a + b;
+                }
+            """));
+
+        var linq = diagnostics.Where(d => d.Id == "HPA004").Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToList();
+        Assert.Contains(linq, m => m.Contains("'Sum'", StringComparison.Ordinal));
+        Assert.Contains(linq, m => m.Contains("'Where'", StringComparison.Ordinal));
+        Assert.Contains(linq, m => m.Contains("'Count'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Interpolation_ToString_ReportsHpa005()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public string Label(int channel) => $"ch{channel}";
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA005", diagnostic.Id);
+        Assert.Contains("interpolation", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Interpolation_IntoSpanHandler_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public bool Write(Span<char> buffer, int channel, out int written) =>
+                    buffer.TryWrite($"ch{channel}", out written);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Concatenation_ReportsOncePerExpression_AndConstantsAreClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private const string Prefix = "a" + "b";
+
+                [HotPath]
+                public string Join(string x, string y, string z) => x + y + z + Prefix;
+            """));
+
+        Assert.Equal(["HPA005"], ids);
+    }
+
+    [Fact]
+    public async Task EnumeratorBoxing_InterfaceTypedCollection_ReportsHpa006()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public int Run(IEnumerable<int> items)
+                {
+                    var total = 0;
+                    foreach (var item in items) { total += item; }
+                    return total;
+                }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA006", diagnostic.Id);
+        Assert.Contains("IEnumerator<int>", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EnumeratorBoxing_ConcreteListArrayAndSpan_AreClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public int Run(List<int> list, int[] array, ReadOnlySpan<int> span, string text)
+                {
+                    var total = 0;
+                    foreach (var i in list) { total += i; }
+                    foreach (var i in array) { total += i; }
+                    foreach (var i in span) { total += i; }
+                    foreach (var c in text) { total += c; }
+                    return total;
+                }
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Async_TaskMethod_ReportsHpa007WithHint()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public async Task<int> ReadAsync(Task<int> source) => await source;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA007", diagnostic.Id);
+        Assert.Contains("'ReadAsync'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("ValueTask", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Async_PoolingBuilder_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder<>))]
+                public async ValueTask<int> ReadAsync(ValueTask<int> source) => await source;
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Async_LambdaInsideHotPath_ReportsHpa007()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public Func<Task> Make() => static async () => await Task.Yield();
+            """));
+
+        Assert.Equal(["HPA007"], ids);
+    }
+}
