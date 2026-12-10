@@ -263,6 +263,58 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Interpolation_ClassHoleIntoSpanHandler_ReportsHpa005()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public sealed class Tag { }
+
+                [HotPath]
+                public bool Write(Span<char> buffer, Tag tag, out int written) =>
+                    buffer.TryWrite($"t{tag}", out written);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA005", diagnostic.Id);
+        Assert.Contains("interpolation hole", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Interpolation_IntHoleIntoSpanHandler_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public bool Write(Span<char> buffer, int channel, out int written) =>
+                    buffer.TryWrite($"ch{channel}", out written);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Interpolation_SpanFormattableStructHoleIntoSpanHandler_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public readonly struct Id : ISpanFormattable
+                {
+                    public readonly int Value;
+
+                    public Id(int value) => Value = value;
+
+                    public string ToString(string? format, IFormatProvider? provider) => Value.ToString(provider);
+
+                    public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider) =>
+                        Value.TryFormat(destination, out charsWritten, format, provider);
+                }
+
+                [HotPath]
+                public bool Write(Span<char> buffer, Id id, out int written) =>
+                    buffer.TryWrite($"id{id}", out written);
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
     public async Task Concatenation_ReportsOncePerExpression_AndConstantsAreClean()
     {
         var ids = await IdsAsync(Wrap("""

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -8,11 +9,14 @@ namespace HotPathAllocationAnalyzer.Detectors;
 /// <summary>
 /// HPA005: string interpolation that produces a <see cref="string"/> and non-constant string concatenation.
 /// Interpolations bound to an interpolated string handler parameter (for example
-/// <c>TryWrite</c> into a span) do not allocate and are ignored.
+/// <c>TryWrite</c> into a span) do not allocate as a whole, but each hole whose value is neither a string,
+/// char, primitive nor <c>ISpanFormattable</c> is still reported because the handler boxes or
+/// calls <c>ToString</c> on it.
 /// </summary>
 internal sealed class InterpolationDetector : IAllocationDetector
 {
-    public ImmutableArray<OperationKind> Kinds { get; } = ImmutableArray.Create(OperationKind.InterpolatedString, OperationKind.Binary);
+    public ImmutableArray<OperationKind> Kinds { get; } =
+        ImmutableArray.Create(OperationKind.InterpolatedString, OperationKind.InterpolatedStringAppendFormatted, OperationKind.Binary);
 
     public IEnumerable<AllocationFinding> Detect(IOperation operation)
     {
@@ -33,6 +37,20 @@ internal sealed class InterpolationDetector : IAllocationDetector
                 operation.Syntax.GetLocation(),
                 "string interpolation",
                 ["interpolation", "format into a Span<char> with TryWrite or precompute the text outside the hot path"]);
+        }
+        else if (operation is IInterpolatedStringAppendOperation append &&
+                 append.Parent is IInterpolatedStringOperation handlerString &&
+                 IsInsideHandler(handlerString))
+        {
+            var value = append.AppendCall.ChildOperations.OfType<IArgumentOperation>().FirstOrDefault(a => a.Parameter?.Name == "value")?.Value;
+            if (value is not null && !IsAllocationFreeHoleType(value.Type))
+            {
+                yield return new AllocationFinding(
+                    Descriptors.StringAllocation,
+                    value.Syntax.GetLocation(),
+                    "interpolation hole",
+                    ["interpolation hole", "implement ISpanFormattable on the value or format it outside the hot path"]);
+            }
         }
         else if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } binary &&
                  binary.Type?.SpecialType == SpecialType.System_String &&
@@ -63,6 +81,39 @@ internal sealed class InterpolationDetector : IAllocationDetector
 
         return false;
     }
+
+    private static bool IsAllocationFreeHoleType(ITypeSymbol? type)
+    {
+        if (type is null || type.TypeKind == TypeKind.Error)
+        {
+            return true;
+        }
+
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_String:
+            case SpecialType.System_Char:
+            case SpecialType.System_Boolean:
+            case SpecialType.System_SByte:
+            case SpecialType.System_Byte:
+            case SpecialType.System_Int16:
+            case SpecialType.System_UInt16:
+            case SpecialType.System_Int32:
+            case SpecialType.System_UInt32:
+            case SpecialType.System_Int64:
+            case SpecialType.System_UInt64:
+            case SpecialType.System_IntPtr:
+            case SpecialType.System_UIntPtr:
+            case SpecialType.System_Single:
+            case SpecialType.System_Double:
+                return true;
+        }
+
+        return IsSpanFormattable(type) || type.AllInterfaces.Any(IsSpanFormattable);
+    }
+
+    private static bool IsSpanFormattable(ITypeSymbol type) =>
+        type.ToDisplayString() == "System.ISpanFormattable";
 
     private static bool IsNestedConcatenation(IBinaryOperation binary) =>
         binary.Parent is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } parent &&
