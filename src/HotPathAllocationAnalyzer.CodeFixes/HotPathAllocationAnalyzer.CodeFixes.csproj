@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>HotPathAllocationAnalyzer.CodeFixes</RootNamespace>
+    <AssemblyName>HotPathAllocationAnalyzer.CodeFixes</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <Version>0.1.0</Version>
+    <Authors>Vladyslav Zaiets</Authors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.8.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HotPathAllocationAnalyzer\HotPathAllocationAnalyzer.csproj" />
+  </ItemGroup>
+
+</Project>

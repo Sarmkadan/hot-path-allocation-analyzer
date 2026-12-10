@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HotPathAllocationAnalyzer.Attributes/HotPathAllocationAnalyzer.Attributes.csproj" />
+    <Project Path="src/HotPathAllocationAnalyzer/HotPathAllocationAnalyzer.csproj" />
+    <Project Path="src/HotPathAllocationAnalyzer.CodeFixes/HotPathAllocationAnalyzer.CodeFixes.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HotPathAllocationAnalyzer.Tests/HotPathAllocationAnalyzer.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/AudioLoopSample/AudioLoopSample.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/HotPathAllocationAnalyzer.Benchmarks/HotPathAllocationAnalyzer.Benchmarks.csproj" />
+  </Folder>
+</Solution>
