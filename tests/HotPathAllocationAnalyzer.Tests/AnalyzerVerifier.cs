@@ -33,7 +33,11 @@ internal static class AnalyzerVerifier
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
             .ToImmutableArray();
 
-    public static Document CreateDocument(string source, string? editorConfig = null, LanguageVersion languageVersion = LanguageVersion.Latest)
+    public static Document CreateDocument(
+        string source,
+        string? editorConfig = null,
+        LanguageVersion languageVersion = LanguageVersion.Latest,
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null)
     {
         var workspace = new AdhocWorkspace();
         var projectId = ProjectId.CreateNewId();
@@ -52,6 +56,11 @@ internal static class AnalyzerVerifier
 
         var documentId = DocumentId.CreateNewId(projectId);
         solution = solution.AddDocument(documentId, "Test.cs", SourceText.From(source), filePath: "/src/Test.cs");
+        foreach (var (fileName, additionalSource) in additionalSources ?? [])
+        {
+            solution = solution.AddDocument(DocumentId.CreateNewId(projectId), fileName, SourceText.From(additionalSource), filePath: "/src/" + fileName);
+        }
+
         if (editorConfig is not null)
         {
             solution = solution.AddAnalyzerConfigDocument(
@@ -84,10 +93,19 @@ internal static class AnalyzerVerifier
     public static async Task<string[]> IdsAsync(string source, string? editorConfig = null, LanguageVersion languageVersion = LanguageVersion.Latest) =>
         (await AnalyzeAsync(source, editorConfig, languageVersion)).Select(d => d.Id).ToArray();
 
-    /// <summary>Applies the first code action offered by <paramref name="fix"/> for <paramref name="diagnosticId"/> and returns the fixed source.</summary>
-    public static async Task<string?> ApplyFixAsync(CodeFixProvider fix, string source, string diagnosticId, LanguageVersion languageVersion = LanguageVersion.Latest)
+    /// <summary>
+    /// Applies the first code action offered by <paramref name="fix"/> for <paramref name="diagnosticId"/> and returns the text of
+    /// <paramref name="fixedFileName"/> after the fix, or null when no action is offered.
+    /// </summary>
+    public static async Task<string?> ApplyFixAsync(
+        CodeFixProvider fix,
+        string source,
+        string diagnosticId,
+        LanguageVersion languageVersion = LanguageVersion.Latest,
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null,
+        string fixedFileName = "Test.cs")
     {
-        var document = CreateDocument(source, languageVersion: languageVersion);
+        var document = CreateDocument(source, languageVersion: languageVersion, additionalSources: additionalSources);
         var before = await GetDiagnosticsAsync(document);
         var diagnostic = before.FirstOrDefault(d => d.Id == diagnosticId);
         Assert.NotNull(diagnostic);
@@ -111,7 +129,9 @@ internal static class AnalyzerVerifier
         Assert.True(
             remaining.Count(d => d.Id == diagnosticId) < before.Count(d => d.Id == diagnosticId),
             "Code fix did not remove the diagnostic: " + string.Join(Environment.NewLine, remaining));
-        return (await fixedDocument.GetTextAsync()).ToString();
+
+        var fixedFile = changed.Projects.SelectMany(p => p.Documents).Single(d => d.Name == fixedFileName);
+        return (await fixedFile.GetTextAsync()).ToString();
     }
 
     public static CodeFixProvider StaticLambda { get; } = new StaticLambdaCodeFix();

@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace HotPathAllocationAnalyzer.CodeFixes;
@@ -53,7 +54,8 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
             }
 
             var calleeDocument = context.Document.Project.Solution.GetDocument(reference.SyntaxTree);
-            if (calleeDocument is null)
+            if (calleeDocument is null ||
+                !await CanInferTypeArgumentAsync(context.Document.Project.Solution, callee, parameter, context.CancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
@@ -65,6 +67,63 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
                     equivalenceKey: nameof(GenericConstraintCodeFix)),
                 diagnostic);
         }
+    }
+
+    /// <summary>
+    /// The rewrite turns the parameter into a type parameter that every call site must infer. That fails for an
+    /// untyped argument (null, default), for an omitted defaulted parameter, for explicit type arguments that do not
+    /// list the new parameter, and for any use that is not a direct call (method group, nameof).
+    /// </summary>
+    private static async Task<bool> CanInferTypeArgumentAsync(Solution solution, IMethodSymbol callee, IParameterSymbol parameter, CancellationToken cancellationToken)
+    {
+        if (parameter.HasExplicitDefaultValue)
+        {
+            return false;
+        }
+
+        var references = await SymbolFinder.FindReferencesAsync(callee, solution, cancellationToken).ConfigureAwait(false);
+        foreach (var referenced in references)
+        {
+            foreach (var location in referenced.Locations)
+            {
+                if (location.Document is null || !await IsInferableCallAsync(location.Document, location.Location, parameter.Ordinal, cancellationToken).ConfigureAwait(false))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static async Task<bool> IsInferableCallAsync(Document document, Location location, int ordinal, CancellationToken cancellationToken)
+    {
+        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        if (root is null || model is null)
+        {
+            return false;
+        }
+
+        var name = root.FindNode(location.SourceSpan, getInnermostNodeForTie: true);
+        if (name is GenericNameSyntax)
+        {
+            return false;
+        }
+
+        var expression = name.Parent is MemberAccessExpressionSyntax access && access.Name == name ? (ExpressionSyntax)access : (ExpressionSyntax)name;
+        if (expression.Parent is not InvocationExpressionSyntax invocationSyntax || invocationSyntax.Expression != expression)
+        {
+            return false;
+        }
+
+        if (model.GetOperation(invocationSyntax, cancellationToken) is not IInvocationOperation invocation)
+        {
+            return false;
+        }
+
+        var argument = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == ordinal);
+        return argument is not null && model.GetTypeInfo(argument.Value.Syntax, cancellationToken).Type is not null;
     }
 
     private static IParameterSymbol? FindParameter(IOperation? operation)
@@ -102,10 +161,17 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
         }
 
         var typeParameterName = ChooseName(callee, parameter);
-        var interfaceType = parameterSyntax.Type.WithoutTrivia();
+        var isNullable = parameterSyntax.Type is NullableTypeSyntax;
+        var interfaceType = (isNullable ? ((NullableTypeSyntax)parameterSyntax.Type).ElementType : parameterSyntax.Type).WithoutTrivia();
 
-        var newParameter = parameterSyntax.WithType(
-            SyntaxFactory.IdentifierName(typeParameterName).WithTriviaFrom(parameterSyntax.Type));
+        // 'IFilter?' becomes 'TFilter?'; the constraint names the non-nullable interface because a nullable type cannot be a constraint.
+        TypeSyntax newType = SyntaxFactory.IdentifierName(typeParameterName);
+        if (isNullable)
+        {
+            newType = SyntaxFactory.NullableType(newType);
+        }
+
+        var newParameter = parameterSyntax.WithType(newType.WithTriviaFrom(parameterSyntax.Type));
         var newDeclaration = declaration.ReplaceNode(parameterSyntax, newParameter);
 
         var typeParameter = SyntaxFactory.TypeParameter(typeParameterName);
@@ -117,12 +183,24 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
             .WithConstraints(SyntaxFactory.SingletonSeparatedList<TypeParameterConstraintSyntax>(SyntaxFactory.TypeConstraint(interfaceType)))
             .NormalizeWhitespace();
 
-        // Keep the constraint on the signature line: move the trailing trivia of the parameter list after the clause.
-        var parameterList = newDeclaration.ParameterList;
-        newDeclaration = newDeclaration
-            .WithParameterList(parameterList.WithTrailingTrivia())
-            .WithConstraintClauses(newDeclaration.ConstraintClauses.Add(
-                constraint.WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(parameterList.GetTrailingTrivia())));
+        // The new clause goes after the last existing anchor (last constraint clause, else the parameter list) and takes
+        // over that anchor's trailing trivia, so a '=>' or a body brace keeps its place and the signature stays on one line.
+        var clauses = newDeclaration.ConstraintClauses;
+        SyntaxTriviaList trailing;
+        if (clauses.Count > 0)
+        {
+            var last = clauses[clauses.Count - 1];
+            trailing = last.GetTrailingTrivia();
+            clauses = clauses.Replace(last, last.WithTrailingTrivia());
+        }
+        else
+        {
+            trailing = newDeclaration.ParameterList.GetTrailingTrivia();
+            newDeclaration = newDeclaration.WithParameterList(newDeclaration.ParameterList.WithTrailingTrivia());
+        }
+
+        newDeclaration = newDeclaration.WithConstraintClauses(
+            clauses.Add(constraint.WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(trailing)));
 
         return document.WithSyntaxRoot(root.ReplaceNode(declaration, newDeclaration)).Project.Solution;
     }
