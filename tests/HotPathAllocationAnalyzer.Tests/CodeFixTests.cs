@@ -176,6 +176,112 @@ public class CodeFixTests
     }
 
     [Fact]
+    public async Task SpanOverload_PreservesTrailingComments()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Mixer
+            {
+                public static float Max(params float[] values) => values.Length;
+                public static float Max(ReadOnlySpan<float> values) => values.Length;
+
+                [HotPath]
+                public static float Run() => Max(
+                    1f,   // left
+                    2f,   // right
+                    3f);
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("// left", result, StringComparison.Ordinal);
+        Assert.Contains("// right", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SpanOverload_PreservesMultilineLayoutOfKeptArguments()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Logger
+            {
+                public static void Log(string tag, params int[] values) { }
+                public static void Log(string tag, ReadOnlySpan<int> values) { }
+
+                [HotPath]
+                public static void Run(int a)
+                {
+                    Log(
+                        "tag",
+                        a, a);
+                }
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("Log(\n            \"tag\",\n            [a, a]);", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SpanOverload_KeepsMultilineLambdaElement()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Pipeline
+            {
+                public static int Apply(params Func<int, int>[] steps) => steps.Length;
+                public static int Apply(ReadOnlySpan<Func<int, int>> steps) => steps.Length;
+
+                [HotPath]
+                public static int Run() => Apply(
+                    x =>
+                    {
+                        return x + 1;
+                    },
+                    x => x * 2);
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("[x =>\n        {\n            return x + 1;\n        },\n        x => x * 2]", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SpanOverload_SingleLineStaysSingleLine()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Mixer
+            {
+                public static float Max(params float[] values) => values.Length;
+                public static float Max(ReadOnlySpan<float> values) => values.Length;
+
+                [HotPath]
+                public static float Run() => Max(1f, 2f, 3f);
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("public static float Run() => Max([1f, 2f, 3f]);", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task GenericConstraint_RewritesCalleeSignature()
     {
         var source = """

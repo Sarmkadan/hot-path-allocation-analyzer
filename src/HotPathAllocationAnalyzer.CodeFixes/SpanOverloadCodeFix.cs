@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace HotPathAllocationAnalyzer.CodeFixes;
@@ -85,12 +86,52 @@ public sealed class SpanOverloadCodeFix : CodeFixProvider
     private static Task<Document> ApplyAsync(Document document, SyntaxNode root, ArgumentListSyntax list, List<ArgumentSyntax> paramsArguments, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var elements = string.Join(", ", paramsArguments.Select(a => a.Expression.WithoutTrivia().ToString()));
-        var collection = SyntaxFactory.Argument(SyntaxFactory.ParseExpression($"[{elements}]"));
+        var arguments = list.Arguments;
+        var first = paramsArguments[0];
+        var last = paramsArguments[paramsArguments.Count - 1];
+        var firstIndex = arguments.IndexOf(first);
+        var lastIndex = arguments.IndexOf(last);
 
-        var kept = list.Arguments.Where(a => !paramsArguments.Contains(a)).ToList();
-        kept.Add(collection);
-        var newList = list.WithArguments(SyntaxFactory.SeparatedList(kept));
+        // Expanded params arguments are always the trailing arguments of a call, so first..last is contiguous.
+        // Each expression keeps its own trivia except the outer edges, which move to the brackets.
+        var elements = new List<CollectionElementSyntax>();
+        var separators = new List<SyntaxToken>();
+        for (var i = firstIndex; i <= lastIndex; i++)
+        {
+            var expression = arguments[i].Expression;
+            if (i == firstIndex)
+            {
+                expression = expression.WithoutLeadingTrivia();
+            }
+
+            if (i == lastIndex)
+            {
+                expression = expression.WithoutTrailingTrivia();
+            }
+
+            elements.Add(SyntaxFactory.ExpressionElement(expression));
+            if (i < lastIndex)
+            {
+                separators.Add(arguments.GetSeparator(i));
+            }
+        }
+
+        var open = SyntaxFactory.Token(SyntaxKind.OpenBracketToken).WithLeadingTrivia(first.GetLeadingTrivia());
+        var close = SyntaxFactory.Token(SyntaxKind.CloseBracketToken).WithTrailingTrivia(last.GetTrailingTrivia());
+        var collection = SyntaxFactory.CollectionExpression(
+            open,
+            SyntaxFactory.SeparatedList<CollectionElementSyntax>(elements, separators),
+            close)
+            .WithAdditionalAnnotations(Formatter.Annotation);
+
+        // Children alternate argument, separator, argument...: replace the argument nodes firstIndex..lastIndex
+        // and the separators between them, keeping every other original token and node as it was.
+        var children = arguments.GetWithSeparators().ToList();
+        var replaced = new List<SyntaxNodeOrToken>(children.Take(2 * firstIndex));
+        replaced.Add(SyntaxFactory.Argument(collection));
+        replaced.AddRange(children.Skip(2 * lastIndex + 1));
+
+        var newList = list.WithArguments(SyntaxFactory.SeparatedList<ArgumentSyntax>(replaced));
         return Task.FromResult(document.WithSyntaxRoot(root.ReplaceNode(list, newList)));
     }
 }
