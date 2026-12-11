@@ -72,14 +72,20 @@ internal static class AnalyzerVerifier
         return solution.GetDocument(documentId)!;
     }
 
-    public static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(Document document)
+    public static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(Document document) =>
+        await GetDiagnosticsAsync(document, concurrent: true);
+
+    /// <summary>
+    /// Like <see cref="GetDiagnosticsAsync(Document)"/>, with Roslyn's concurrent analysis switched by <paramref name="concurrent"/>.
+    /// </summary>
+    public static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(Document document, bool concurrent)
     {
         var project = document.Project;
         var compilation = (await project.GetCompilationAsync())!;
         var compileErrors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(compileErrors.Count == 0, "Test source does not compile: " + string.Join(Environment.NewLine, compileErrors));
 
-        var diagnostics = await RunAnalyzersAsync(document, AllocationAnalyzers());
+        var diagnostics = await RunAnalyzersAsync(document, AllocationAnalyzers(), concurrent);
         return diagnostics
             .Where(d => d.Location.SourceTree?.FilePath == document.FilePath)
             .OrderBy(d => d.Location.SourceSpan.Start)
@@ -99,11 +105,19 @@ internal static class AnalyzerVerifier
     /// Fails when an analyzer threw: Roslyn reports such exceptions as AD0001 with <see cref="Location.None"/>, which
     /// callers that filter by file would drop silently.
     /// </summary>
-    internal static async Task<ImmutableArray<Diagnostic>> RunAnalyzersAsync(Document document, ImmutableArray<DiagnosticAnalyzer> analyzers)
+    internal static async Task<ImmutableArray<Diagnostic>> RunAnalyzersAsync(
+        Document document,
+        ImmutableArray<DiagnosticAnalyzer> analyzers,
+        bool concurrent = true)
     {
         var project = document.Project;
         var compilation = (await project.GetCompilationAsync())!;
-        var withAnalyzers = compilation.WithAnalyzers(analyzers, project.AnalyzerOptions);
+        var options = new CompilationWithAnalyzersOptions(
+            project.AnalyzerOptions,
+            onAnalyzerException: null,
+            concurrentAnalysis: concurrent,
+            logAnalyzerExecutionTime: false);
+        var withAnalyzers = compilation.WithAnalyzers(analyzers, options);
         var diagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
 
         var crashes = diagnostics.Where(d => d.Id == "AD0001").ToList();
