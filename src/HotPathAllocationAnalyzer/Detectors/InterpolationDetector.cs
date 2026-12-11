@@ -16,7 +16,7 @@ namespace HotPathAllocationAnalyzer.Detectors;
 internal sealed class InterpolationDetector : IAllocationDetector
 {
     public ImmutableArray<OperationKind> Kinds { get; } =
-        ImmutableArray.Create(OperationKind.InterpolatedString, OperationKind.InterpolatedStringAppendFormatted, OperationKind.Binary);
+        ImmutableArray.Create(OperationKind.InterpolatedString, OperationKind.InterpolatedStringAppendFormatted, OperationKind.Binary, OperationKind.CompoundAssignment);
 
     public IEnumerable<AllocationFinding> Detect(IOperation operation, DetectionOptions options)
     {
@@ -62,6 +62,24 @@ internal sealed class InterpolationDetector : IAllocationDetector
                 "string concatenation",
                 ["concatenation", "build the text once outside the hot path or write into a Span<char>"]);
         }
+        else if (operation is ICompoundAssignmentOperation compound && FromCompoundAssignment(compound) is { } compoundFinding)
+        {
+            yield return compoundFinding;
+        }
+    }
+
+    private static AllocationFinding? FromCompoundAssignment(ICompoundAssignmentOperation compound)
+    {
+        if (compound.OperatorKind != BinaryOperatorKind.Add || compound.Type?.SpecialType != SpecialType.System_String)
+        {
+            return null;
+        }
+
+        return new AllocationFinding(
+            Descriptors.StringAllocation,
+            compound.Syntax.GetLocation(),
+            "string concatenation",
+            ["concatenation", "'+=' on a string allocates a new string each time; write into a Span<char> or a pooled buffer"]);
     }
 
     private static bool IsInsideHandler(IOperation operation)
@@ -117,5 +135,6 @@ internal sealed class InterpolationDetector : IAllocationDetector
 
     private static bool IsNestedConcatenation(IBinaryOperation binary) =>
         binary.Parent is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } parent &&
-        parent.Type?.SpecialType == SpecialType.System_String;
+        parent.Type?.SpecialType == SpecialType.System_String ||
+        binary.Parent is ICompoundAssignmentOperation compound && FromCompoundAssignment(compound) is not null;
 }

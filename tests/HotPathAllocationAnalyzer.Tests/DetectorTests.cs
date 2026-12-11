@@ -457,6 +457,60 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Concatenation_CompoundAssignment_ReportsHpa005()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private string _log = "";
+
+                [HotPath]
+                public void Add(string s) { _log += s; }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA005", diagnostic.Id);
+        Assert.Contains("'+='", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Concatenation_CompoundWithNestedAdd_ReportsOnce()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private string _log = "";
+
+                [HotPath]
+                public void Add(string s) { _log += s + "!"; }
+            """));
+
+        Assert.Equal(["HPA005"], ids);
+    }
+
+    [Fact]
+    public async Task Concatenation_NumericCompoundAssignment_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private int _total;
+
+                [HotPath]
+                public void Add(int value) { _total += value; }
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Concatenation_DelegateCompoundAssignment_IsNotHpa005()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private Action _handler = () => { };
+
+                [HotPath]
+                public void Add(Action h) { _handler += h; }
+            """));
+
+        Assert.DoesNotContain("HPA005", ids);
+    }
+
+    [Fact]
     public async Task EnumeratorBoxing_InterfaceTypedCollection_ReportsHpa006()
     {
         var diagnostics = await AnalyzeAsync(Wrap("""
