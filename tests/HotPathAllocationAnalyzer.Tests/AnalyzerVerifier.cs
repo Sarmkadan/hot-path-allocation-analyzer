@@ -222,6 +222,65 @@ internal static class AnalyzerVerifier
         return (await fixedFile.GetTextAsync()).ToString();
     }
 
+    /// <summary>
+    /// Runs the FixAll provider of <paramref name="fix"/> over <paramref name="source"/> with <paramref name="diagnosticId"/> as the only
+    /// fixable diagnostic, applies the resulting action and returns the text of <c>Test.cs</c>, or null when no action is offered.
+    /// Fails when the fixed source does not compile. Unlike <see cref="ApplyFixAsync"/>, every diagnostic in <paramref name="scope"/> is
+    /// considered; the caller asserts how many remain.
+    /// </summary>
+    public static async Task<string?> ApplyFixAllAsync(
+        CodeFixProvider fix,
+        string source,
+        string diagnosticId,
+        FixAllScope scope = FixAllScope.Document,
+        LanguageVersion version = LanguageVersion.Latest)
+    {
+        var document = CreateDocument(source, languageVersion: version);
+        var before = await GetDiagnosticsAsync(document);
+        Assert.Contains(before, d => d.Id == diagnosticId);
+
+        var fixAll = fix.GetFixAllProvider();
+        Assert.NotNull(fixAll);
+        var context = new FixAllContext(
+            document,
+            fix,
+            scope,
+            fix.GetType().Name,
+            new[] { diagnosticId },
+            new HarnessDiagnosticProvider(document),
+            CancellationToken.None);
+        var action = await fixAll.GetFixAsync(context);
+        if (action is null)
+        {
+            return null;
+        }
+
+        var operations = await action.GetOperationsAsync(CancellationToken.None);
+        var changed = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution;
+        var fixedDocument = changed.GetDocument(document.Id)!;
+        var fixedCompilation = (await fixedDocument.Project.GetCompilationAsync())!;
+        var errors = fixedCompilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.True(errors.Count == 0, "Fixed source does not compile: " + string.Join(Environment.NewLine, errors));
+
+        var fixedFile = changed.Projects.SelectMany(p => p.Documents).Single(d => d.Name == "Test.cs");
+        return (await fixedFile.GetTextAsync()).ToString();
+    }
+
+    /// <summary>
+    /// Supplies the harness' own analyzer diagnostics to a FixAll context, so batch fixing sees exactly what <see cref="GetDiagnosticsAsync(Document)"/> sees.
+    /// </summary>
+    private sealed class HarnessDiagnosticProvider(Document document) : FixAllContext.DiagnosticProvider
+    {
+        public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document target, CancellationToken cancellationToken) =>
+            await GetDiagnosticsAsync(target);
+
+        public override async Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken) =>
+            await RunAnalyzersAsync(document, AllocationAnalyzers());
+
+        public override async Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken cancellationToken) =>
+            await RunAnalyzersAsync(document, AllocationAnalyzers());
+    }
+
     public static CodeFixProvider StaticLambda { get; } = new StaticLambdaCodeFix();
 
     public static CodeFixProvider SpanOverload { get; } = new SpanOverloadCodeFix();
