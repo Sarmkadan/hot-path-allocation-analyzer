@@ -20,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HotPathAllocationAnalyzer\HotPathAllocationAnalyzer.csproj" />
     <ProjectReference Include="..\..\src\HotPathAllocationAnalyzer.CodeFixes\HotPathAllocationAnalyzer.CodeFixes.csproj" />
+    <ProjectReference Include="..\..\samples\AudioLoopSample\AudioLoopSample.csproj" />
   </ItemGroup>
 
   <ItemGroup>
