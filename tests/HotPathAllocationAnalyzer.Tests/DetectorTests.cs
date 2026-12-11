@@ -389,6 +389,306 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Boxing_NullableToObject_Reports()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public object Box(int? v) => v;
+            """)));
+
+        Assert.Equal("HPA002", diagnostic.Id);
+        // Nullable flow analysis annotates the target as 'object?' because a null int? boxes to a null object.
+        Assert.Contains("'int?' is converted to 'object", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_EnumToSystemEnum_Reports()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public Enum AsEnum(DayOfWeek d) => d;
+            """)));
+
+        Assert.Equal("HPA002", diagnostic.Id);
+        Assert.Contains("'DayOfWeek' is converted to 'Enum'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_StructToValueType_Reports()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Wrap("""
+                public struct Plain { public int A; }
+
+                [HotPath]
+                public ValueType AsValue(Plain p) => p;
+            """)));
+
+        Assert.Equal("HPA002", diagnostic.Id);
+        Assert.Contains("'Plain' is converted to 'ValueType'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_UnconstrainedTypeParameterToObject_Reports()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public object Box<T>(T v) => v;
+            """)));
+
+        Assert.Equal("HPA002", diagnostic.Id);
+        // The operand is annotated 'T?' because an unconstrained T may be null.
+        Assert.Contains("'T?' is converted to 'object", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_ClassConstrainedTypeParameter_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public object Box<T>(T v) where T : class => v;
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Boxing_ReferenceConversions_AreClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public object AsObject(string s) => s;
+
+                [HotPath]
+                public IEnumerable<int> AsEnumerable(int[] values) => values;
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Boxing_ArgumentToObjectParameter_ReportsAtArgument()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Wrap("""
+                private static void Use(object o) { }
+
+                [HotPath]
+                public void Run(int value) => Use(value * 2);
+            """)));
+
+        Assert.Equal("HPA002", diagnostic.Id);
+        Assert.Equal("value * 2", diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+        Assert.Contains("keep the value strongly typed", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_UserDefinedConversionToInterfaceHolder_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public interface IHolder { }
+                public sealed class Holder : IHolder { }
+                public struct Gain { public static implicit operator Holder(Gain g) => new Holder(); }
+
+                [HotPath]
+                public IHolder AsHolder(Gain g) => (Holder)g;
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Boxing_FixOffered_ForPrivateStaticSourceCallee()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                private static bool Check(IFilter filter) => filter.Accept(1);
+
+                [HotPath]
+                public bool Run(Gain g) => Check(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.True(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out var fix));
+        Assert.Equal(Descriptors.FixGenericConstraint, fix);
+        Assert.Contains("make the callee generic", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForVirtualCallee()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                public virtual bool Check(IFilter filter) => filter.Accept(1);
+
+                [HotPath]
+                public bool Run(Gain g) => Check(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForOverride()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                public class Baseline
+                {
+                    public virtual bool Check(IFilter filter) => true;
+                }
+
+                public class Derived : Baseline
+                {
+                    public override bool Check(IFilter filter) => filter.Accept(1);
+
+                    [HotPath]
+                    public bool Run(Gain g) => Check(g);
+                }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForImplicitInterfaceImplementation()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                public interface IRule { bool Apply(IFilter filter); }
+                public sealed class Rule : IRule
+                {
+                    public bool Apply(IFilter filter) => filter.Accept(1);
+                }
+
+                private readonly Rule _rule = new Rule();
+
+                [HotPath]
+                public bool Run(Gain g) => _rule.Apply(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForInterfaceDeclaredMethod()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                public interface IRule { bool Apply(IFilter filter) => filter.Accept(1); }
+                public sealed class Rule : IRule { }
+
+                private readonly IRule _rule = new Rule();
+
+                [HotPath]
+                public bool Run(Gain g) => _rule.Apply(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForInParameter()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                private static bool Check(in IFilter filter) => filter.Accept(1);
+
+                [HotPath]
+                public bool Run(Gain g) => Check(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForParamsInterfaceArray()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                private static int Count(params IFilter[] filters) => filters.Length;
+
+                [HotPath]
+                public int Run(Gain g) => Count(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForMetadataCallee()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private readonly System.Collections.Generic.List<IComparable> _items = new();
+
+                [HotPath]
+                public void Run() => _items.Add(5);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForPartialMethodWithTwoDeclarations()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                public partial class Inner
+                {
+                    private static partial bool Check(IFilter filter);
+                    private static partial bool Check(IFilter filter) => filter.Accept(1);
+
+                    [HotPath]
+                    public bool Run(Gain g) => Check(g);
+                }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
+    public async Task Boxing_FixNotOffered_ForConstructorParameter()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public interface IFilter { bool Accept(int x); }
+                public struct Gain : IFilter { public bool Accept(int x) => x > 0; }
+
+                public sealed class Holder
+                {
+                    public Holder(IFilter filter) { }
+                }
+
+                [HotPath]
+                public Holder Make(Gain g) => new Holder(g);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA002");
+        Assert.False(diagnostic.Properties.TryGetValue(Descriptors.FixKey, out _));
+    }
+
+    [Fact]
     public async Task ParamsArray_ExpandedCall_ReportsHpa003WithCount()
     {
         var diagnostics = await AnalyzeAsync(Wrap("""

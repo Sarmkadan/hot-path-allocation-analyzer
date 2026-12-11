@@ -163,6 +163,7 @@ internal sealed class BoxingDetector : IAllocationDetector
                        !callee.IsVirtual && !callee.IsAbstract && !callee.IsOverride && !callee.IsExtern &&
                        callee.ExplicitInterfaceImplementations.IsEmpty &&
                        callee.DeclaringSyntaxReferences.Length == 1 &&
+                       callee.PartialDefinitionPart is null && callee.PartialImplementationPart is null &&
                        !callee.ContainingType.TypeKind.Equals(TypeKind.Interface);
         if (!eligible || IsInterfaceImplementation(callee))
         {
