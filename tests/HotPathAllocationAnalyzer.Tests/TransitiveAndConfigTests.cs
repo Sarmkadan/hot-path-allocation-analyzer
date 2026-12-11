@@ -178,6 +178,56 @@ public class TransitiveAndConfigTests
     }
 
     [Fact]
+    public async Task Display_ConstructorAndGetter_AreReadable()
+    {
+        var diagnostics = await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public class Meter
+            {
+                private readonly int _value;
+                public Meter(int value) { object o = value; _value = (int)o; }
+                public string Label => "v" + _value;
+
+                [HotPath]
+                public int Tick(int v) => new Meter(v).Label.Length;
+            }
+            """, TransitiveOn);
+
+        var messages = diagnostics.Where(d => d.Id == "HPA008").Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToList();
+        Assert.Contains(messages, m => m.Contains("'new Meter'", StringComparison.Ordinal) && m.Contains("Meter.Tick -> new Meter", StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.Contains("'Meter.Label.get'", StringComparison.Ordinal));
+        Assert.All(messages, m =>
+        {
+            Assert.DoesNotContain("..ctor", m, StringComparison.Ordinal);
+            Assert.DoesNotContain("get_", m, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task Display_CallInsideLambda_UsesEnclosingMember()
+    {
+        const string source = """
+            using System;
+            using System.Linq;
+            using HotPathAllocation;
+
+            public class Subject
+            {
+                [HotPath]
+                public Func<int[], int> Make() => static d => Helper(d);
+
+                private static int Helper(int[] d) => d.Sum();
+            }
+            """;
+
+        var diagnostic = Assert.Single(await AnalyzeAsync(source, TransitiveOn));
+
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("via Subject.Make -> Subject.Helper", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task EditorConfig_SeverityOverride_IsApplied()
     {
         var config = """

@@ -85,8 +85,61 @@ internal static class HotPathContext
         return DefaultMaxDepth;
     }
 
-    public static string Display(ISymbol symbol) =>
-        symbol.ContainingType is { } type ? $"{type.Name}.{symbol.Name}" : symbol.Name;
+    /// <summary>
+    /// Human-readable name for diagnostics: lambdas show their enclosing member, constructors show as <c>new Type</c>,
+    /// accessors and operators use their declaration names. Namespaces and parameter lists are not included.
+    /// </summary>
+    public static string Display(ISymbol symbol)
+    {
+        var current = symbol;
+        while (current is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction, ContainingSymbol: { } outer })
+        {
+            current = outer;
+        }
+
+        if (current is not IMethodSymbol method)
+        {
+            return current.ContainingType is { } owner ? $"{owner.Name}.{current.Name}" : current.Name;
+        }
+
+        var type = method.ContainingType?.Name;
+        switch (method.MethodKind)
+        {
+            case MethodKind.Constructor:
+                return $"new {type}";
+            case MethodKind.StaticConstructor:
+                return $"static {type}";
+            case MethodKind.PropertyGet:
+            case MethodKind.PropertySet:
+                var accessor = method.MethodKind == MethodKind.PropertyGet ? "get" : "set";
+                var member = method.AssociatedSymbol is IPropertySymbol { IsIndexer: true }
+                    ? "this[]"
+                    : method.AssociatedSymbol?.Name ?? method.Name;
+                return $"{Qualify(type, member)}.{accessor}";
+            case MethodKind.EventAdd:
+            case MethodKind.EventRemove:
+            case MethodKind.EventRaise:
+                var eventAccessor = method.MethodKind switch
+                {
+                    MethodKind.EventAdd => "add",
+                    MethodKind.EventRemove => "remove",
+                    _ => "raise",
+                };
+                return $"{Qualify(type, method.AssociatedSymbol?.Name ?? method.Name)}.{eventAccessor}";
+            case MethodKind.UserDefinedOperator:
+                return Qualify(type, $"operator {StripOpPrefix(method.Name)}");
+            case MethodKind.Conversion:
+                return Qualify(type, $"{StripOpPrefix(method.Name).ToLowerInvariant()} operator");
+            case MethodKind.LocalFunction:
+                return method.ContainingSymbol is { } host ? $"{Display(host)}.{method.Name}" : method.Name;
+            default:
+                return Qualify(type, method.Name);
+        }
+    }
+
+    private static string Qualify(string? type, string member) => type is null ? member : $"{type}.{member}";
+
+    private static string StripOpPrefix(string name) => name.StartsWith("op_", StringComparison.Ordinal) ? name.Substring(3) : name;
 
     private static HotPathLevel OwnLevel(ISymbol symbol)
     {
