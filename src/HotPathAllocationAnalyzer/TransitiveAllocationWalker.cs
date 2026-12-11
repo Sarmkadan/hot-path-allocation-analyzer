@@ -54,12 +54,22 @@ internal sealed class TransitiveAllocationWalker
         {
             IInvocationOperation invocation => invocation.TargetMethod,
             IObjectCreationOperation creation => creation.Constructor,
-            IPropertyReferenceOperation property when !(property.Parent is IAssignmentOperation assignment && assignment.Target == property)
-                => property.Property.GetMethod,
+            IPropertyReferenceOperation property => GetPropertyAccessor(property),
+            IBinaryOperation binary => binary.OperatorMethod,
+            IUnaryOperation unary => unary.OperatorMethod,
+            IConversionOperation conversion => conversion.OperatorMethod,
+            ICompoundAssignmentOperation compound => compound.OperatorMethod,
+            IIncrementOrDecrementOperation increment => increment.OperatorMethod,
             _ => null,
         };
 
         return method?.OriginalDefinition;
+    }
+
+    private static IMethodSymbol? GetPropertyAccessor(IPropertyReferenceOperation property)
+    {
+        var isSimpleAssignmentTarget = property.Parent is ISimpleAssignmentOperation assignment && assignment.Target == property;
+        return isSimpleAssignmentTarget ? property.Property.SetMethod : property.Property.GetMethod;
     }
 
     /// <summary>Finds an allocation reachable from <paramref name="callee"/>, or null when none is found.</summary>

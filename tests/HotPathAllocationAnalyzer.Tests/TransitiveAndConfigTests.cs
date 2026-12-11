@@ -178,6 +178,115 @@ public class TransitiveAndConfigTests
     }
 
     [Fact]
+    public async Task Transitive_PropertySetter_IsFollowed()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public class Sensor
+            {
+                private int _l;
+                private string _label = "";
+                public int Level { get => _l; set { _l = value; _label = "L" + value; } }
+
+                [HotPath]
+                public void Update(int v) { Level = v; }
+            }
+            """, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        Assert.Contains("(string concatenation)", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_CompoundAssignment_FollowsGetter()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public class Counter
+            {
+                private int _l;
+                public int Level { get { object o = _l; return (int)o; } set => _l = value; }
+
+                [HotPath]
+                public void Bump() { Level += 1; }
+            }
+            """, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        Assert.Contains("(boxing)", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_UserDefinedOperator_IsFollowed()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public struct Vec
+            {
+                public int X;
+                public static Vec operator +(Vec a, Vec b) { object o = a.X; return b; }
+            }
+
+            public class Math2
+            {
+                [HotPath]
+                public Vec Add(Vec a, Vec b) => a + b;
+            }
+            """, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        Assert.Contains("(boxing)", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_ImplicitConversionOperator_IsFollowed()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync("""
+            using System.Linq;
+            using HotPathAllocation;
+
+            public struct Meters
+            {
+                public int Value;
+                public static implicit operator int(Meters m) => new[] { m.Value }.Sum();
+            }
+
+            public class Reader
+            {
+                [HotPath]
+                public int Read(Meters m) => m;
+            }
+            """, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        Assert.Contains("(LINQ)", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_BuiltInOperators_AreIgnored()
+    {
+        var ids = await IdsAsync("""
+            using HotPathAllocation;
+
+            public class Arith
+            {
+                [HotPath]
+                public double Compute(int a, int b)
+                {
+                    var x = -a;
+                    x++;
+                    return (double)(x + b) * 2 - (long)a / b;
+                }
+            }
+            """, TransitiveOn);
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
     public async Task Display_ConstructorAndGetter_AreReadable()
     {
         var diagnostics = await AnalyzeAsync("""

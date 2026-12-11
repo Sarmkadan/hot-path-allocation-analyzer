@@ -26,7 +26,16 @@ public sealed class AllocationAnalyzer : DiagnosticAnalyzer
     ];
 
     private static readonly ImmutableArray<OperationKind> s_callKinds =
-        ImmutableArray.Create(OperationKind.Invocation, OperationKind.ObjectCreation, OperationKind.PropertyReference);
+        ImmutableArray.Create(
+            OperationKind.Invocation,
+            OperationKind.ObjectCreation,
+            OperationKind.PropertyReference,
+            OperationKind.Binary,
+            OperationKind.Unary,
+            OperationKind.Conversion,
+            OperationKind.CompoundAssignment,
+            OperationKind.Increment,
+            OperationKind.Decrement);
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Descriptors.All);
 
