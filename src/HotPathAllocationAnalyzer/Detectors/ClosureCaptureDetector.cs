@@ -61,6 +61,17 @@ internal sealed class ClosureCaptureDetector : IAllocationDetector
                 ["delegate", $"method group '{method.Name}' binds an instance and allocates a new delegate on every call; cache the delegate in a field"]);
         }
 
+        // An extension method bound to a receiver is static, but the delegate must capture the receiver, so C# 11 caching does not apply.
+        // Such a finding has no static-lambda fix: rewriting it would drop the receiver.
+        if (method.IsExtensionMethod && reference.Instance is not null)
+        {
+            return new AllocationFinding(
+                Descriptors.Closure,
+                reference.Syntax.GetLocation(),
+                "delegate",
+                ["delegate", $"extension method group '{method.Name}' binds receiver '{reference.Instance.Syntax}' and allocates a new delegate on every call; cache the delegate or call the method directly"]);
+        }
+
         // Since C# 11 the compiler caches delegates for static method groups.
         var languageVersion = (creation.Syntax.SyntaxTree.Options as CSharpParseOptions)?.LanguageVersion ?? LanguageVersion.Latest;
         if (languageVersion.MapSpecifiedToEffectiveVersion() >= LanguageVersion.CSharp11)
