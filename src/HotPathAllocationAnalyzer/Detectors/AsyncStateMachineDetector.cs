@@ -56,10 +56,27 @@ internal sealed class AsyncStateMachineDetector : IAllocationDetector
     {
         foreach (var attribute in method.GetAttributes())
         {
-            if (attribute.AttributeClass?.Name == "AsyncMethodBuilderAttribute")
+            if (attribute.AttributeClass?.Name != "AsyncMethodBuilderAttribute")
+            {
+                continue;
+            }
+
+            // A missing or unresolvable builder type keeps the diagnostic.
+            if (attribute.ConstructorArguments.Length != 1
+                || attribute.ConstructorArguments[0].Value is not INamedTypeSymbol { TypeKind: not TypeKind.Error } builder)
+            {
+                return false;
+            }
+
+            // Only the pooling builder and builders declared outside the BCL suppress HPA007; the default BCL builders
+            // still box the state machine on asynchronous completion.
+            var definition = builder.OriginalDefinition;
+            if (definition.ContainingNamespace?.ToDisplayString() != "System.Runtime.CompilerServices")
             {
                 return true;
             }
+
+            return definition.Name == "PoolingAsyncValueTaskMethodBuilder" && definition.Arity is 0 or 1;
         }
 
         return false;

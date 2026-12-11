@@ -574,6 +574,75 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Async_DefaultValueTaskBuilderAttribute_StillReportsHpa007()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder<>))]
+                public async ValueTask<int> ReadAsync(ValueTask<int> source) => await source;
+            """));
+
+        Assert.Equal(["HPA007"], ids);
+    }
+
+    [Fact]
+    public async Task Async_NonGenericPoolingBuilder_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder))]
+                public async ValueTask Read(ValueTask source) => await source;
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Async_CustomBuilderOutsideBcl_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(MyBuilders.MyValueTaskBuilder<>))]
+                public async ValueTask<int> ReadAsync(ValueTask<int> source) => await source;
+            """) + """
+
+            namespace MyBuilders
+            {
+                public sealed class MyValueTaskBuilder<T>
+                {
+                    private readonly System.Threading.Tasks.TaskCompletionSource<T> _completion = new();
+
+                    public static MyValueTaskBuilder<T> Create() => new();
+
+                    public System.Threading.Tasks.ValueTask<T> Task => new(_completion.Task);
+
+                    public void Start<TStateMachine>(ref TStateMachine stateMachine)
+                        where TStateMachine : System.Runtime.CompilerServices.IAsyncStateMachine
+                        => stateMachine.MoveNext();
+
+                    public void SetStateMachine(System.Runtime.CompilerServices.IAsyncStateMachine stateMachine) { }
+
+                    public void SetException(System.Exception exception) => _completion.TrySetException(exception);
+
+                    public void SetResult(T result) => _completion.TrySetResult(result);
+
+                    public void AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
+                        where TAwaiter : System.Runtime.CompilerServices.INotifyCompletion
+                        where TStateMachine : System.Runtime.CompilerServices.IAsyncStateMachine
+                        => throw new System.NotSupportedException();
+
+                    public void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
+                        where TAwaiter : System.Runtime.CompilerServices.ICriticalNotifyCompletion
+                        where TStateMachine : System.Runtime.CompilerServices.IAsyncStateMachine
+                        => throw new System.NotSupportedException();
+                }
+            }
+            """);
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
     public async Task Async_LambdaInsideHotPath_ReportsHpa007()
     {
         var ids = await IdsAsync(Wrap("""
