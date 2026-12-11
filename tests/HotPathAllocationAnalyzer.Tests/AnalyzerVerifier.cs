@@ -39,10 +39,30 @@ internal static class AnalyzerVerifier
         string? editorConfig = null,
         LanguageVersion languageVersion = LanguageVersion.Latest,
         IReadOnlyList<(string FileName, string Source)>? additionalSources = null,
-        string fileName = "Test.cs")
+        string fileName = "Test.cs") =>
+        CreateDocumentCore(source, editorConfig, languageVersion, additionalSources, fileName, realAttributes: false);
+
+    /// <summary>
+    /// Like <see cref="CreateDocument(string, string?, LanguageVersion, IReadOnlyList{(string FileName, string Source)}?, string)"/>, but the
+    /// attributes come from the real HotPathAllocation.Attributes assembly as a metadata reference (the shipping scenario) instead of
+    /// the fake source in <see cref="Attributes"/>. Only <c>Test.cs</c> is added as source.
+    /// </summary>
+    public static Document CreateDocumentWithRealAttributes(string source, string? editorConfig = null) =>
+        CreateDocumentCore(source, editorConfig, LanguageVersion.Latest, additionalSources: null, "Test.cs", realAttributes: true);
+
+    private static Document CreateDocumentCore(
+        string source,
+        string? editorConfig,
+        LanguageVersion languageVersion,
+        IReadOnlyList<(string FileName, string Source)>? additionalSources,
+        string fileName,
+        bool realAttributes)
     {
         var workspace = new AdhocWorkspace();
         var projectId = ProjectId.CreateNewId();
+        var references = realAttributes
+            ? s_references.Add(MetadataReference.CreateFromFile(typeof(HotPathAllocation.HotPathAttribute).Assembly.Location))
+            : s_references;
         var solution = workspace.CurrentSolution
             .AddProject(ProjectInfo.Create(
                 projectId,
@@ -53,8 +73,11 @@ internal static class AnalyzerVerifier
                 filePath: "/src/Test.csproj",
                 compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable),
                 parseOptions: new CSharpParseOptions(languageVersion),
-                metadataReferences: s_references))
-            .AddDocument(DocumentId.CreateNewId(projectId), "Attributes.cs", SourceText.From(Attributes), filePath: "/src/Attributes.cs");
+                metadataReferences: references));
+        if (!realAttributes)
+        {
+            solution = solution.AddDocument(DocumentId.CreateNewId(projectId), "Attributes.cs", SourceText.From(Attributes), filePath: "/src/Attributes.cs");
+        }
 
         var documentId = DocumentId.CreateNewId(projectId);
         solution = solution.AddDocument(documentId, fileName, SourceText.From(source), filePath: "/src/" + fileName);
@@ -137,6 +160,13 @@ internal static class AnalyzerVerifier
         IReadOnlyList<(string FileName, string Source)>? additionalSources = null,
         string fileName = "Test.cs") =>
         await GetDiagnosticsAsync(CreateDocument(source, editorConfig, languageVersion, additionalSources, fileName));
+
+    /// <summary>
+    /// Runs the analyzer on <paramref name="source"/> compiled against the real attributes assembly; see <see cref="CreateDocumentWithRealAttributes"/>.
+    /// Fails when the source does not compile.
+    /// </summary>
+    public static async Task<ImmutableArray<Diagnostic>> AnalyzeWithRealAttributesAsync(string source, string? editorConfig = null) =>
+        await GetDiagnosticsAsync(CreateDocumentWithRealAttributes(source, editorConfig));
 
     /// <summary>
     /// Returns the source text covered by <paramref name="d"/>, read from the tree the diagnostic points into.
