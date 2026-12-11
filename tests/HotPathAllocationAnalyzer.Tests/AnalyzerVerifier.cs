@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using HotPathAllocationAnalyzer.CodeFixes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
@@ -77,15 +78,42 @@ internal static class AnalyzerVerifier
         var compileErrors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(compileErrors.Count == 0, "Test source does not compile: " + string.Join(Environment.NewLine, compileErrors));
 
-        var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(new AllocationAnalyzer());
-        var withAnalyzers = compilation.WithAnalyzers(analyzers, project.AnalyzerOptions);
-        var diagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
+        var diagnostics = await RunAnalyzersAsync(document, AllocationAnalyzers());
         return diagnostics
             .Where(d => d.Location.SourceTree?.FilePath == document.FilePath)
             .OrderBy(d => d.Location.SourceSpan.Start)
             .ThenBy(d => d.Id, StringComparer.Ordinal)
             .ToImmutableArray();
     }
+
+    /// <summary>
+    /// Runs <see cref="AllocationAnalyzer"/> on source that may not compile, as the IDE does while the user types.
+    /// Returns every analyzer diagnostic without the file filter, but still fails when an analyzer threw.
+    /// </summary>
+    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAllowingCompileErrorsAsync(string source, string? editorConfig = null) =>
+        await RunAnalyzersAsync(CreateDocument(source, editorConfig), AllocationAnalyzers());
+
+    /// <summary>
+    /// Runs <paramref name="analyzers"/> over the compilation of <paramref name="document"/> and returns all diagnostics.
+    /// Fails when an analyzer threw: Roslyn reports such exceptions as AD0001 with <see cref="Location.None"/>, which
+    /// callers that filter by file would drop silently.
+    /// </summary>
+    internal static async Task<ImmutableArray<Diagnostic>> RunAnalyzersAsync(Document document, ImmutableArray<DiagnosticAnalyzer> analyzers)
+    {
+        var project = document.Project;
+        var compilation = (await project.GetCompilationAsync())!;
+        var withAnalyzers = compilation.WithAnalyzers(analyzers, project.AnalyzerOptions);
+        var diagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
+
+        var crashes = diagnostics.Where(d => d.Id == "AD0001").ToList();
+        Assert.True(
+            crashes.Count == 0,
+            "An analyzer threw an exception (AD0001): " + string.Join(Environment.NewLine, crashes.Select(d => d.GetMessage(CultureInfo.InvariantCulture))));
+        return diagnostics;
+    }
+
+    private static ImmutableArray<DiagnosticAnalyzer> AllocationAnalyzers() =>
+        ImmutableArray.Create<DiagnosticAnalyzer>(new AllocationAnalyzer());
 
     public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source,
