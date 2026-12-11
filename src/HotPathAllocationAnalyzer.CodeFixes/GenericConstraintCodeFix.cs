@@ -55,7 +55,7 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
 
             var calleeDocument = context.Document.Project.Solution.GetDocument(reference.SyntaxTree);
             if (calleeDocument is null ||
-                !await CanInferTypeArgumentAsync(context.Document.Project.Solution, callee, parameter, context.CancellationToken).ConfigureAwait(false))
+                !await AllCallSitesInferable(context.Document.Project.Solution, callee, parameter, context.CancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
@@ -74,7 +74,7 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
     /// untyped argument (null, default), for an omitted defaulted parameter, for explicit type arguments that do not
     /// list the new parameter, and for any use that is not a direct call (method group, nameof).
     /// </summary>
-    private static async Task<bool> CanInferTypeArgumentAsync(Solution solution, IMethodSymbol callee, IParameterSymbol parameter, CancellationToken cancellationToken)
+    private static async Task<bool> AllCallSitesInferable(Solution solution, IMethodSymbol callee, IParameterSymbol parameter, CancellationToken cancellationToken)
     {
         if (parameter.HasExplicitDefaultValue)
         {

@@ -376,7 +376,7 @@ public class CodeFixTests
     }
 
     [Fact]
-    public async Task GenericConstraint_NullableInterfaceParameterKeepsNullableTypeParameter()
+    public async Task GenericConstraint_NotOfferedForNullableAnnotatedParameter()
     {
         var source = """
             using HotPathAllocation;
@@ -394,9 +394,107 @@ public class CodeFixTests
             }
             """;
 
+        Assert.Null(await ApplyFixAsync(GenericConstraint, source, "HPA002"));
+    }
+
+    [Fact]
+    public async Task GenericConstraint_NotOfferedForDefaultValueParameter()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class Chain
+            {
+                private static float Process(IFilter? filter = null) => filter?.Apply(1f) ?? 1f;
+
+                [HotPath]
+                public float Tick(float x) => Process(new LowPass());
+            }
+            """;
+
+        Assert.Null(await ApplyFixAsync(GenericConstraint, source, "HPA002"));
+
+        var diagnostics = await AnalyzeAsync(source);
+        Assert.Contains(diagnostics, d => d.Id == "HPA002");
+    }
+
+    [Fact]
+    public async Task GenericConstraint_NotOfferedWhenAnotherCallPassesNull()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class Chain
+            {
+                private static float Run(IFilter filter, float x) => filter.Apply(x);
+
+                [HotPath]
+                public float Tick(float x) => Run(new LowPass(), x);
+
+                public float Other(float x) => Run(null, x);
+            }
+            """;
+
+        Assert.Null(await ApplyFixAsync(GenericConstraint, source, "HPA002"));
+    }
+
+    [Fact]
+    public async Task GenericConstraint_NotOfferedWhenUsedAsMethodGroup()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class Chain
+            {
+                private static void Process(IFilter filter) => filter.Apply(1f);
+
+                private static readonly Action<IFilter> Sink = Process;
+
+                [HotPath]
+                public void Tick(float x) => Process(new LowPass());
+            }
+            """;
+
+        Assert.Null(await ApplyFixAsync(GenericConstraint, source, "HPA002"));
+    }
+
+    [Fact]
+    public async Task GenericConstraint_StillOfferedWhenAllCallsInferable()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class Chain
+            {
+                private static float Run(IFilter filter, float x) => filter.Apply(x);
+
+                [HotPath]
+                public float Tick(float x) => Run(new LowPass(), x);
+
+                public float Other(float x) => Run(new LowPass(), x) + Run(default(LowPass), x);
+            }
+            """;
+
         var result = await ApplyFixAsync(GenericConstraint, source, "HPA002");
 
         Assert.NotNull(result);
-        Assert.Contains("private static float Run<TFilter>(TFilter? filter, float x) where TFilter : IFilter", result, StringComparison.Ordinal);
+        Assert.Contains("private static float Run<TFilter>(TFilter filter, float x) where TFilter : IFilter", result, StringComparison.Ordinal);
     }
 }

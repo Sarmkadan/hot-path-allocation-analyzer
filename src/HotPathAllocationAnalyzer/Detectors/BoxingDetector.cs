@@ -152,6 +152,8 @@ internal sealed class BoxingDetector : IAllocationDetector
             conversion.Parent is not IArgumentOperation { Parameter: { } parameter } ||
             parameter.RefKind != RefKind.None ||
             parameter.IsParams ||
+            parameter.HasExplicitDefaultValue ||
+            parameter.NullableAnnotation == NullableAnnotation.Annotated ||
             parameter.ContainingSymbol is not IMethodSymbol callee)
         {
             return null;
