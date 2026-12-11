@@ -28,6 +28,96 @@ public class CodeFixTests
     }
 
     [Fact]
+    public async Task StaticLambda_CSharp8_EmitsNonStaticLambda()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public class C
+            {
+                private static float Clip(float x, float limit) => Math.Min(x, limit);
+
+                [HotPath]
+                public Func<float, float, float> Make() => Clip;
+            }
+            """;
+
+        var result = await ApplyFixAsync(StaticLambda, source, "HPA001", LanguageVersion.CSharp8);
+
+        Assert.NotNull(result);
+        Assert.Contains("=> (arg1, arg2) => Clip(arg1, arg2);", result, StringComparison.Ordinal);
+        Assert.DoesNotContain("static (", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StaticLambda_CSharp9_KeepsStaticModifier()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public class C
+            {
+                private static float Clip(float x, float limit) => Math.Min(x, limit);
+
+                [HotPath]
+                public Func<float, float, float> Make() => Clip;
+            }
+            """;
+
+        var result = await ApplyFixAsync(StaticLambda, source, "HPA001", LanguageVersion.CSharp9);
+
+        Assert.NotNull(result);
+        Assert.Contains("static (arg1, arg2) =>", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StaticLambda_KeywordParameterNames_AreEscaped()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public class C
+            {
+                public delegate int Handler(int @event, int @class);
+
+                private static int Twice(int a, int b) => a + b;
+
+                [HotPath]
+                public Handler Make() => Twice;
+            }
+            """;
+
+        var result = await ApplyFixAsync(StaticLambda, source, "HPA001", LanguageVersion.CSharp10);
+
+        Assert.NotNull(result);
+        Assert.Contains("static (@event, @class) => Twice(@event, @class)", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StaticLambda_SingleParameter_NoParentheses()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public class C
+            {
+                private static int Twice(int a) => a + a;
+
+                [HotPath]
+                public Func<int, int> Make() => Twice;
+            }
+            """;
+
+        var result = await ApplyFixAsync(StaticLambda, source, "HPA001", LanguageVersion.CSharp10);
+
+        Assert.NotNull(result);
+        Assert.Contains("static arg => Twice(arg)", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task StaticLambda_NotOfferedForCapturingLambda()
     {
         var source = """
