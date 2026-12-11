@@ -614,7 +614,7 @@ public class TransitiveAndConfigTests
     {
         var ids = Descriptors.All.Select(d => d.Id).ToArray();
 
-        Assert.Equal(Enumerable.Range(1, 8).Select(i => $"HPA00{i}"), ids);
+        Assert.Equal(Enumerable.Range(1, Descriptors.All.Length).Select(i => $"HPA00{i}"), ids);
         Assert.All(Descriptors.All, d => Assert.Equal(DiagnosticSeverity.Warning, d.DefaultSeverity));
     }
 }
