@@ -38,7 +38,7 @@ internal sealed class ParamsArrayDetector : IAllocationDetector
                 continue;
             }
 
-            var properties = HasSpanOverload(method, argument.Parameter, arrayType) && SupportsCollectionExpressions(operation)
+            var properties = HasSpanOverload(method, argument.Parameter, arrayType, operation.SemanticModel, operation.Syntax.SpanStart) && SupportsCollectionExpressions(operation)
                 ? ImmutableDictionary<string, string?>.Empty.Add(Descriptors.FixKey, Descriptors.FixSpanOverload)
                 : null;
             var hint = properties is null
@@ -57,7 +57,7 @@ internal sealed class ParamsArrayDetector : IAllocationDetector
     private static bool SupportsCollectionExpressions(IOperation operation) =>
         (operation.Syntax.SyntaxTree.Options as CSharpParseOptions)?.LanguageVersion.MapSpecifiedToEffectiveVersion() >= LanguageVersion.CSharp12;
 
-    private static bool HasSpanOverload(IMethodSymbol method, IParameterSymbol paramsParameter, IArrayTypeSymbol arrayType)
+    private static bool HasSpanOverload(IMethodSymbol method, IParameterSymbol paramsParameter, IArrayTypeSymbol arrayType, SemanticModel? model, int position)
     {
         var candidates = method.MethodKind == MethodKind.Constructor
             ? method.ContainingType.InstanceConstructors.Cast<ISymbol>()
@@ -66,7 +66,10 @@ internal sealed class ParamsArrayDetector : IAllocationDetector
         {
             if (SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, method.OriginalDefinition) ||
                 candidate.Parameters.Length != method.Parameters.Length ||
-                candidate.IsStatic != method.IsStatic)
+                candidate.TypeParameters.Length != method.TypeParameters.Length ||
+                candidate.IsStatic != method.IsStatic ||
+                model is null ||
+                !model.IsAccessible(position, candidate))
             {
                 continue;
             }
@@ -74,7 +77,8 @@ internal sealed class ParamsArrayDetector : IAllocationDetector
             var matches = true;
             for (var i = 0; i < candidate.Parameters.Length && matches; i++)
             {
-                var candidateType = candidate.Parameters[i].Type;
+                var candidateParameter = candidate.Parameters[i];
+                var candidateType = candidateParameter.Type;
                 if (i == paramsParameter.Ordinal)
                 {
                     matches = candidateType is INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1 } span &&
@@ -84,8 +88,12 @@ internal sealed class ParamsArrayDetector : IAllocationDetector
                 }
                 else
                 {
-                    matches = SymbolEqualityComparer.Default.Equals(candidateType, method.Parameters[i].Type) ||
-                              candidateType.TypeKind == TypeKind.TypeParameter;
+                    var methodParameter = method.Parameters[i];
+                    matches = candidateParameter.RefKind == methodParameter.RefKind &&
+                              (SymbolEqualityComparer.Default.Equals(candidateType, methodParameter.Type) ||
+                               candidateType is ITypeParameterSymbol candidateTypeParameter &&
+                               methodParameter.Type is ITypeParameterSymbol methodTypeParameter &&
+                               candidateTypeParameter.Ordinal == methodTypeParameter.Ordinal);
                 }
             }
 
