@@ -38,6 +38,7 @@ internal sealed class TransitiveAllocationWalker
     private readonly int _maxDepth;
     private readonly DetectionOptions _options;
     private readonly ConcurrentDictionary<IMethodSymbol, AllocationPath?> _cache = new(SymbolEqualityComparer.Default);
+    private readonly ConcurrentDictionary<(IMethodSymbol Method, int Depth), AllocationPath?> _memo = new(new MemoKeyComparer());
 
     public TransitiveAllocationWalker(Compilation compilation, IReadOnlyList<IAllocationDetector> detectors, int maxDepth, DetectionOptions options)
     {
@@ -76,10 +77,22 @@ internal sealed class TransitiveAllocationWalker
     public AllocationPath? Find(IMethodSymbol callee, CancellationToken cancellationToken) =>
         Find(callee, 1, ImmutableHashSet.Create<IMethodSymbol>(SymbolEqualityComparer.Default), cancellationToken);
 
-    private AllocationPath? Find(IMethodSymbol method, int depth, ImmutableHashSet<IMethodSymbol> visiting, CancellationToken cancellationToken)
+    private AllocationPath? Find(IMethodSymbol method, int depth, ImmutableHashSet<IMethodSymbol> visiting, CancellationToken cancellationToken) =>
+        Find(method, depth, visiting, out _, cancellationToken);
+
+    // cutByVisiting is set when the search met a method already on the call stack. Such a result depends on that stack,
+    // so it is returned but never memoized: the same (method, depth) reached through another stack may answer differently.
+    private AllocationPath? Find(IMethodSymbol method, int depth, ImmutableHashSet<IMethodSymbol> visiting, out bool cutByVisiting, CancellationToken cancellationToken)
     {
-        if (depth > _maxDepth || visiting.Contains(method) || HotPathContext.IsAnnotated(method))
+        cutByVisiting = false;
+        if (depth > _maxDepth || HotPathContext.IsAnnotated(method))
         {
+            return null;
+        }
+
+        if (visiting.Contains(method))
+        {
+            cutByVisiting = true;
             return null;
         }
 
@@ -89,7 +102,19 @@ internal sealed class TransitiveAllocationWalker
             return cached;
         }
 
-        var result = Compute(method, depth, visiting.Add(method), cancellationToken);
+        // The depth is part of the key, so a memoized result holds for every call stack that does not cut it.
+        var key = (method, depth);
+        if (_memo.TryGetValue(key, out var memoized))
+        {
+            return memoized;
+        }
+
+        var result = Compute(method, depth, visiting.Add(method), out cutByVisiting, cancellationToken);
+        if (!cutByVisiting)
+        {
+            _memo.TryAdd(key, result);
+        }
+
         if (depth == 1)
         {
             _cache.TryAdd(method, result);
@@ -98,8 +123,9 @@ internal sealed class TransitiveAllocationWalker
         return result;
     }
 
-    private AllocationPath? Compute(IMethodSymbol method, int depth, ImmutableHashSet<IMethodSymbol> visiting, CancellationToken cancellationToken)
+    private AllocationPath? Compute(IMethodSymbol method, int depth, ImmutableHashSet<IMethodSymbol> visiting, out bool cutByVisiting, CancellationToken cancellationToken)
     {
+        cutByVisiting = false;
         var body = GetBody(method, cancellationToken);
         if (body is null)
         {
@@ -133,7 +159,8 @@ internal sealed class TransitiveAllocationWalker
                 continue;
             }
 
-            var inner = Find(next, depth + 1, visiting, cancellationToken);
+            var inner = Find(next, depth + 1, visiting, out var innerCut, cancellationToken);
+            cutByVisiting |= innerCut;
             if (inner is not null)
             {
                 return new AllocationPath(inner.Chain.Insert(0, method), inner.Kind);
@@ -141,6 +168,15 @@ internal sealed class TransitiveAllocationWalker
         }
 
         return null;
+    }
+
+    private sealed class MemoKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Depth)>
+    {
+        public bool Equals((IMethodSymbol Method, int Depth) x, (IMethodSymbol Method, int Depth) y) =>
+            x.Depth == y.Depth && SymbolEqualityComparer.Default.Equals(x.Method, y.Method);
+
+        public int GetHashCode((IMethodSymbol Method, int Depth) key) =>
+            unchecked(SymbolEqualityComparer.Default.GetHashCode(key.Method) * 397 + key.Depth);
     }
 
     private IOperation? GetBody(IMethodSymbol method, CancellationToken cancellationToken)
