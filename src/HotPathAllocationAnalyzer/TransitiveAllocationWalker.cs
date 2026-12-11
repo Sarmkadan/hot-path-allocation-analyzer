@@ -145,12 +145,14 @@ internal sealed class TransitiveAllocationWalker
 
     private IOperation? GetBody(IMethodSymbol method, CancellationToken cancellationToken)
     {
-        if (method.DeclaringSyntaxReferences.Length == 0)
+        // A call to a partial method binds to the defining part, which has no body; the body lives on the implementation part.
+        var declared = method.PartialImplementationPart ?? method;
+        if (declared.DeclaringSyntaxReferences.Length == 0)
         {
             return null;
         }
 
-        foreach (var reference in method.DeclaringSyntaxReferences)
+        foreach (var reference in declared.DeclaringSyntaxReferences)
         {
             if (!_compilation.ContainsSyntaxTree(reference.SyntaxTree))
             {

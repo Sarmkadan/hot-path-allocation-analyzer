@@ -337,6 +337,252 @@ public class TransitiveAndConfigTests
     }
 
     [Fact]
+    public async Task Transitive_PartialMethodImplementedInAnotherFile_IsFollowed()
+    {
+        const string declaration = """
+            using HotPathAllocation;
+
+            public partial class Engine
+            {
+                [HotPath]
+                public int Tick(int[] d) => Helper(d);
+
+                private static partial int Helper(int[] d);
+            }
+            """;
+        const string implementation = """
+            public partial class Engine
+            {
+                private static partial int Helper(int[] d)
+                {
+                    object o = d.Length;
+                    return (int)o;
+                }
+            }
+            """;
+
+        var diagnostic = Assert.Single(await AnalyzeAsync(declaration, TransitiveOn, additionalSources: [("Engine.Helper.cs", implementation)]));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("Engine.Tick -> Engine.Helper", message, StringComparison.Ordinal);
+        Assert.Contains("(boxing)", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_ExtensionMethodInSameCompilation_IsFollowed()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync("""
+            using System.Linq;
+            using HotPathAllocation;
+
+            public static class Ext
+            {
+                public static int Total(this int[] d) => d.Sum();
+            }
+
+            public class Engine
+            {
+                [HotPath]
+                public int Tick(int[] d) => d.Total();
+            }
+            """, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("Engine.Tick -> Ext.Total", message, StringComparison.Ordinal);
+        Assert.Contains("(LINQ)", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_VirtualCall_FollowsDeclaredMethodNotOverride()
+    {
+        var ids = await IdsAsync("""
+            using HotPathAllocation;
+
+            public class Worker
+            {
+                public virtual int Work(int[] d) => d.Length;
+            }
+
+            public class AllocatingWorker : Worker
+            {
+                public override int Work(int[] d) { object o = d.Length; return (int)o; }
+            }
+
+            public class Engine
+            {
+                [HotPath]
+                public int Tick(Worker w, int[] d) => w.Work(d);
+            }
+            """, TransitiveOn);
+
+        // Known limitation: the walker follows the declared Worker.Work only, so the allocating override is not seen.
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Transitive_VirtualCall_ReportsWhenDeclaredMethodAllocates()
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public class Worker
+            {
+                public virtual int Work(int[] d) { object o = d.Length; return (int)o; }
+            }
+
+            public class Engine
+            {
+                [HotPath]
+                public int Tick(Worker w, int[] d) => w.Work(d);
+            }
+            """, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        Assert.Contains("Engine.Tick -> Worker.Work", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_InterfaceCall_IsNotFollowedToImplementation()
+    {
+        var ids = await IdsAsync("""
+            using HotPathAllocation;
+
+            public interface IWork
+            {
+                int Work(int[] d);
+            }
+
+            public class Impl : IWork
+            {
+                public int Work(int[] d) { object o = d.Length; return (int)o; }
+            }
+
+            public class Engine
+            {
+                [HotPath]
+                public int Tick(IWork w, int[] d) => w.Work(d);
+            }
+            """, TransitiveOn);
+
+        // Known limitation: an interface method has no body in the compilation, so implementations are not followed.
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Transitive_SharedHelperFromTwoHotMethods_ReportsBoth()
+    {
+        var diagnostics = await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public class Shared
+            {
+                [HotPath]
+                public int A(int[] d) => Helper(d);
+
+                [HotPath]
+                public int B(int[] d) => Helper(d) + 1;
+
+                private static int Helper(int[] d) { object o = d.Length; return (int)o; }
+            }
+            """, TransitiveOn);
+
+        var messages = diagnostics.Where(d => d.Id == "HPA008").Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToList();
+        Assert.Equal(2, messages.Count);
+        Assert.Contains(messages, m => m.Contains("Shared.A -> Shared.Helper", StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.Contains("Shared.B -> Shared.Helper", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Transitive_GenericCallee_IsAnalysedAsOriginalDefinition()
+    {
+        // Known limitation: GetCallee returns OriginalDefinition, so Wrap<T> is analysed once, generically, and the
+        // result is shared by every instantiation. The T -> object conversion is reported even for Wrap<string>,
+        // where nothing is boxed; allocations that exist only for specific type arguments are not modelled per instantiation.
+        var diagnostics = await AnalyzeAsync("""
+            using HotPathAllocation;
+
+            public class Generic
+            {
+                [HotPath]
+                public object RunValue(int v) => Wrap(v);
+
+                [HotPath]
+                public object RunReference(string s) => Wrap(s);
+
+                private static object Wrap<T>(T value) => value;
+            }
+            """, TransitiveOn);
+
+        var messages = diagnostics.Where(d => d.Id == "HPA008").Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToList();
+        Assert.Equal(2, messages.Count);
+        Assert.Contains(messages, m => m.Contains("Generic.RunValue -> Generic.Wrap", StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.Contains("Generic.RunReference -> Generic.Wrap", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Transitive_DeepChainOfSixteenHelpers_IsReportedAtClampedDepth()
+    {
+        var config = TransitiveOn + "\nhot_path_allocation.max_depth = 100\n";
+
+        Assert.Equal(["HPA008"], await IdsAsync(LinearChain(16), config));
+    }
+
+    [Fact]
+    public async Task Transitive_DeepChainBeyondClampedDepth_IsNotReported()
+    {
+        var config = TransitiveOn + "\nhot_path_allocation.max_depth = 100\n";
+
+        Assert.Empty(await IdsAsync(LinearChain(17), config));
+    }
+
+    [Fact]
+    public async Task Transitive_ValidMaxDepth_IsHonoured()
+    {
+        var config = TransitiveOn + "\nhot_path_allocation.max_depth = 5\n";
+
+        Assert.Equal(["HPA008"], await IdsAsync(LinearChain(5), config));
+        Assert.Empty(await IdsAsync(LinearChain(6), config));
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("0")]
+    [InlineData("-3")]
+    public async Task Transitive_InvalidMaxDepth_FallsBackToDefaultOfFour(string value)
+    {
+        var config = TransitiveOn + $"\nhot_path_allocation.max_depth = {value}\n";
+
+        Assert.Equal(["HPA008"], await IdsAsync(LinearChain(4), config));
+        Assert.Empty(await IdsAsync(LinearChain(5), config));
+    }
+
+    /// <summary>
+    /// Builds <c>Tick -> M1 -> M2 -> ... -> M{helpers}</c>, where the last helper allocates a boxed int.
+    /// The allocation sits at depth <paramref name="helpers"/> from the hot method.
+    /// </summary>
+    private static string LinearChain(int helpers)
+    {
+        var members = Enumerable.Range(1, helpers).Select(i => i < helpers
+            ? $"    private static int M{i}(int[] d) => M{i + 1}(d);"
+            : $"    private static int M{i}(int[] d) {{ object o = d.Length; return (int)o; }}");
+
+        var methods = string.Join(Environment.NewLine, members);
+        return $$"""
+            using HotPathAllocation;
+
+            public class Deep
+            {
+                [HotPath]
+                public int Tick(int[] d) => M1(d);
+
+            {{methods}}
+            }
+            """;
+    }
+
+    [Fact]
     public async Task EditorConfig_SeverityOverride_IsApplied()
     {
         var config = """

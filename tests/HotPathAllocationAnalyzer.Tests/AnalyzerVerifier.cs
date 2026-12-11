@@ -87,11 +87,19 @@ internal static class AnalyzerVerifier
             .ToImmutableArray();
     }
 
-    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source, string? editorConfig = null, LanguageVersion languageVersion = LanguageVersion.Latest) =>
-        await GetDiagnosticsAsync(CreateDocument(source, editorConfig, languageVersion));
+    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
+        string source,
+        string? editorConfig = null,
+        LanguageVersion languageVersion = LanguageVersion.Latest,
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null) =>
+        await GetDiagnosticsAsync(CreateDocument(source, editorConfig, languageVersion, additionalSources));
 
-    public static async Task<string[]> IdsAsync(string source, string? editorConfig = null, LanguageVersion languageVersion = LanguageVersion.Latest) =>
-        (await AnalyzeAsync(source, editorConfig, languageVersion)).Select(d => d.Id).ToArray();
+    public static async Task<string[]> IdsAsync(
+        string source,
+        string? editorConfig = null,
+        LanguageVersion languageVersion = LanguageVersion.Latest,
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null) =>
+        (await AnalyzeAsync(source, editorConfig, languageVersion, additionalSources)).Select(d => d.Id).ToArray();
 
     /// <summary>
     /// Applies the first code action offered by <paramref name="fix"/> for <paramref name="diagnosticId"/> and returns the text of
