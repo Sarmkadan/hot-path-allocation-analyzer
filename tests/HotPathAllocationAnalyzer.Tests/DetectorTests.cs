@@ -431,6 +431,129 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task ParamsArray_ConstructorCall_ReportsHpa003()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public sealed class Bus
+                {
+                    public Bus(params int[] ids) => Count = ids.Length;
+                    public int Count { get; }
+                }
+
+                [HotPath]
+                public int Run() => new Bus(1, 2).Count;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.Contains("2 argument(s)", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ParamsArray_ObjectParams_ReportsParamsAndBoxing()
+    {
+        var ids = await IdsAsync(Wrap("""
+                private static string Format(string format, params object[] args) => format;
+
+                [HotPath]
+                public string Run(int a, int b, int c, int d) => Format("{0}{1}{2}{3}", a, b, c, d);
+            """));
+
+        Assert.Equal(1, ids.Count(id => id == "HPA003"));
+        Assert.Equal(4, ids.Count(id => id == "HPA002"));
+    }
+
+    [Fact]
+    public async Task ParamsArray_HintWithoutSpanOverload()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static int Sum(params int[] values) => values.Length;
+
+                [HotPath]
+                public int Run() => Sum(1, 2, 3);
+            """));
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.Contains("pass a cached array", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.False(diagnostic.Properties.ContainsKey(Descriptors.FixKey));
+    }
+
+    [Fact]
+    public async Task ParamsArray_HintWithSpanOverload_CSharp12()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static int Sum(params int[] values) => values.Length;
+                private static int Sum(ReadOnlySpan<int> values) => values.Length;
+
+                [HotPath]
+                public int Run() => Sum(1, 2, 3);
+            """), languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp12);
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.Contains("pass a collection expression", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Equal(Descriptors.FixSpanOverload, diagnostic.Properties[Descriptors.FixKey]);
+    }
+
+    [Fact]
+    public async Task ParamsArray_SpanOverloadButCSharp11_NoFixProperty()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static int Sum(params int[] values) => values.Length;
+                private static int Sum(ReadOnlySpan<int> values) => values.Length;
+
+                [HotPath]
+                public int Run() => Sum(1, 2, 3);
+            """), languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp11);
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.False(diagnostic.Properties.ContainsKey(Descriptors.FixKey));
+    }
+
+    [Fact]
+    public async Task ParamsArray_SpanOverloadWithDifferentLeadingParameter_NoFixProperty()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static float Mix(float gain, params float[] x) => gain * x.Length;
+                private static float Mix(double gain, ReadOnlySpan<float> x) => (float)gain * x.Length;
+
+                [HotPath]
+                public float Run(float a) => Mix(0.5f, a, a);
+            """), languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp12);
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.False(diagnostic.Properties.ContainsKey(Descriptors.FixKey));
+    }
+
+    [Fact]
+    public async Task ParamsArray_StaticVersusInstanceOverload_NoFixProperty()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static float Mix(params float[] x) => x.Length;
+                private float Mix(ReadOnlySpan<float> x) => x.Length;
+
+                [HotPath]
+                public float Run(float a) => Mix(a, a);
+            """), languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp12);
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.False(diagnostic.Properties.ContainsKey(Descriptors.FixKey));
+    }
+
+    [Fact]
+    public async Task ParamsArray_GenericSpanOverload_HasFixProperty()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                private static int Mix<T>(params T[] x) => x.Length;
+                private static int Mix<T>(ReadOnlySpan<T> x) => x.Length;
+
+                [HotPath]
+                public int Run(float a) => Mix(a, a);
+            """), languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp12);
+
+        var diagnostic = Assert.Single(diagnostics, d => d.Id == "HPA003");
+        Assert.Equal(Descriptors.FixSpanOverload, diagnostic.Properties[Descriptors.FixKey]);
+    }
+
+    [Fact]
     public async Task Linq_MethodAndQuerySyntax_ReportHpa004()
     {
         var diagnostics = await AnalyzeAsync(Wrap("""

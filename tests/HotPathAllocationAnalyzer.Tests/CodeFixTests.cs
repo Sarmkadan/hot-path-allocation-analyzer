@@ -282,6 +282,115 @@ public class CodeFixTests
     }
 
     [Fact]
+    public async Task SpanOverload_Constructor_FoldsArguments()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public sealed class Bus
+            {
+                public Bus(params int[] ids) { }
+                public Bus(ReadOnlySpan<int> ids) { }
+
+                [HotPath]
+                public static Bus Run() => new Bus(1, 2);
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("new Bus([1, 2])", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SpanOverload_NamedParamsArgument_NotOffered()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Mixer
+            {
+                public static float Mix(float gain, params float[] inputs) => gain * inputs.Length;
+                public static float Mix(float gain, ReadOnlySpan<float> inputs) => gain * inputs.Length;
+
+                [HotPath]
+                public static float Run() => Mix(gain: 1f, inputs: 2f);
+            }
+            """;
+
+        Assert.Null(await ApplyFixAsync(SpanOverload, source, "HPA003"));
+    }
+
+    [Fact]
+    public async Task SpanOverload_NestedParamsCall_FixesOuterAndKeepsInner()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Mixer
+            {
+                public static float Mix(float gain, params float[] inputs) => gain * inputs.Length;
+                public static float Mix(float gain, ReadOnlySpan<float> inputs) => gain * inputs.Length;
+
+                [HotPath]
+                public static float Run(float a, float b) => Mix(0.5f, a, Mix(0.5f, b, a));
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("Mix(0.5f, [a, Mix(0.5f, b, a)])", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SpanOverload_SingleElement()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Mixer
+            {
+                public static float Mix(float gain, params float[] inputs) => gain * inputs.Length;
+                public static float Mix(float gain, ReadOnlySpan<float> inputs) => gain * inputs.Length;
+
+                [HotPath]
+                public static float Run(float a) => Mix(0.5f, a);
+            }
+            """;
+
+        var result = await ApplyFixAsync(SpanOverload, source, "HPA003");
+
+        Assert.NotNull(result);
+        Assert.Contains("Mix(0.5f, [a])", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SpanOverload_CSharp11_NotOffered()
+    {
+        var source = """
+            using System;
+            using HotPathAllocation;
+
+            public static class Mixer
+            {
+                public static float Mix(float gain, params float[] inputs) => gain * inputs.Length;
+                public static float Mix(float gain, ReadOnlySpan<float> inputs) => gain * inputs.Length;
+
+                [HotPath]
+                public static float Run(float a, float b) => Mix(0.5f, a, b);
+            }
+            """;
+
+        Assert.Null(await ApplyFixAsync(SpanOverload, source, "HPA003", LanguageVersion.CSharp11));
+    }
+
+    [Fact]
     public async Task GenericConstraint_RewritesCalleeSignature()
     {
         var source = """
