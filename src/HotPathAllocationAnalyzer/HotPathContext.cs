@@ -46,6 +46,23 @@ internal static class HotPathContext
         return best;
     }
 
+    /// <summary>
+    /// True when <paramref name="symbol"/> or a containing type is marked <c>[CompilerGenerated]</c>. Roslyn's generated-code
+    /// analysis only recognises <c>[GeneratedCode]</c>, so such members are skipped here as roots. Callees are not affected.
+    /// </summary>
+    public static bool IsInCompilerGeneratedMember(ISymbol? symbol)
+    {
+        for (var current = symbol; current is not null && current is not INamespaceSymbol; current = current.ContainingSymbol)
+        {
+            if (current.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.CompilerGeneratedAttribute"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Returns true when the member itself (or its property / type) is annotated, so it is checked on its own.</summary>
     public static bool IsAnnotated(IMethodSymbol method) => GetLevel(method) != HotPathLevel.None;
 

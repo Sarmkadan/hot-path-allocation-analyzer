@@ -38,7 +38,8 @@ internal static class AnalyzerVerifier
         string source,
         string? editorConfig = null,
         LanguageVersion languageVersion = LanguageVersion.Latest,
-        IReadOnlyList<(string FileName, string Source)>? additionalSources = null)
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null,
+        string fileName = "Test.cs")
     {
         var workspace = new AdhocWorkspace();
         var projectId = ProjectId.CreateNewId();
@@ -56,10 +57,10 @@ internal static class AnalyzerVerifier
             .AddDocument(DocumentId.CreateNewId(projectId), "Attributes.cs", SourceText.From(Attributes), filePath: "/src/Attributes.cs");
 
         var documentId = DocumentId.CreateNewId(projectId);
-        solution = solution.AddDocument(documentId, "Test.cs", SourceText.From(source), filePath: "/src/Test.cs");
-        foreach (var (fileName, additionalSource) in additionalSources ?? [])
+        solution = solution.AddDocument(documentId, fileName, SourceText.From(source), filePath: "/src/" + fileName);
+        foreach (var (additionalName, additionalSource) in additionalSources ?? [])
         {
-            solution = solution.AddDocument(DocumentId.CreateNewId(projectId), fileName, SourceText.From(additionalSource), filePath: "/src/" + fileName);
+            solution = solution.AddDocument(DocumentId.CreateNewId(projectId), additionalName, SourceText.From(additionalSource), filePath: "/src/" + additionalName);
         }
 
         if (editorConfig is not null)
@@ -119,8 +120,9 @@ internal static class AnalyzerVerifier
         string source,
         string? editorConfig = null,
         LanguageVersion languageVersion = LanguageVersion.Latest,
-        IReadOnlyList<(string FileName, string Source)>? additionalSources = null) =>
-        await GetDiagnosticsAsync(CreateDocument(source, editorConfig, languageVersion, additionalSources));
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null,
+        string fileName = "Test.cs") =>
+        await GetDiagnosticsAsync(CreateDocument(source, editorConfig, languageVersion, additionalSources, fileName));
 
     /// <summary>
     /// Returns the source text covered by <paramref name="d"/>, read from the tree the diagnostic points into.
@@ -131,8 +133,9 @@ internal static class AnalyzerVerifier
         string source,
         string? editorConfig = null,
         LanguageVersion languageVersion = LanguageVersion.Latest,
-        IReadOnlyList<(string FileName, string Source)>? additionalSources = null) =>
-        (await AnalyzeAsync(source, editorConfig, languageVersion, additionalSources)).Select(d => d.Id).ToArray();
+        IReadOnlyList<(string FileName, string Source)>? additionalSources = null,
+        string fileName = "Test.cs") =>
+        (await AnalyzeAsync(source, editorConfig, languageVersion, additionalSources, fileName)).Select(d => d.Id).ToArray();
 
     /// <summary>
     /// Applies the first code action offered by <paramref name="fix"/> for <paramref name="diagnosticId"/> and returns the text of

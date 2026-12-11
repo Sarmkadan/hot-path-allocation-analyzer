@@ -59,7 +59,7 @@ public sealed class AllocationAnalyzer : DiagnosticAnalyzer
             c =>
             {
                 var level = HotPathContext.GetLevel(c.ContainingSymbol);
-                if (level == HotPathLevel.None)
+                if (level == HotPathLevel.None || HotPathContext.IsInCompilerGeneratedMember(c.ContainingSymbol))
                 {
                     return;
                 }
@@ -95,7 +95,8 @@ public sealed class AllocationAnalyzer : DiagnosticAnalyzer
 
     private static void RunDetector(OperationAnalysisContext context, IAllocationDetector detector)
     {
-        if (HotPathContext.GetLevel(context.ContainingSymbol) == HotPathLevel.None)
+        if (HotPathContext.GetLevel(context.ContainingSymbol) == HotPathLevel.None ||
+            HotPathContext.IsInCompilerGeneratedMember(context.ContainingSymbol))
         {
             return;
         }
