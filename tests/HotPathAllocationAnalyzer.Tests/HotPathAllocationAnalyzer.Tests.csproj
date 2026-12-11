@@ -22,4 +22,8 @@
     <ProjectReference Include="..\..\src\HotPathAllocationAnalyzer.CodeFixes\HotPathAllocationAnalyzer.CodeFixes.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\samples\AudioLoopSample\SampleProviders.cs" Link="Samples\SampleProviders.cs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
