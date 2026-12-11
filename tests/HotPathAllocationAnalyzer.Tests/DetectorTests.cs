@@ -239,6 +239,73 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Boxing_PrimitiveInConcatenation_ReportsOnlyHpa005()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public string Label(int v) => "v" + v;
+            """));
+
+        Assert.Equal(["HPA005"], ids);
+    }
+
+    [Fact]
+    public async Task Boxing_OverridingStructInConcatenation_IsNotBoxing()
+    {
+        var ids = await IdsAsync(Wrap("""
+                public struct Tag { public override string ToString() => "x"; }
+
+                [HotPath]
+                public string Label(Tag t) => "t" + t;
+            """));
+
+        Assert.Equal(["HPA005"], ids);
+    }
+
+    [Fact]
+    public async Task Boxing_PlainStructInConcatenation_StillReportsHpa002()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                public struct Plain { public int A; }
+
+                [HotPath]
+                public string Label(Plain p) => "p" + p;
+            """));
+
+        Assert.Contains(
+            diagnostics,
+            d => d.Id == "HPA002" && d.GetMessage(CultureInfo.InvariantCulture).Contains("no ToString() override", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Boxing_EnumInConcatenation_StillReportsHpa002()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public string Label(DayOfWeek day) => "d" + day;
+            """));
+
+        Assert.Contains(
+            diagnostics,
+            d => d.Id == "HPA002" && d.GetMessage(CultureInfo.InvariantCulture).Contains("no ToString() override", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Boxing_ObjectAssignment_StillReported()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public object Box(int v)
+                {
+                    object o = v;
+                    return o;
+                }
+            """));
+
+        Assert.Equal(["HPA002"], ids);
+    }
+
+    [Fact]
     public async Task ParamsArray_ExpandedCall_ReportsHpa003WithCount()
     {
         var diagnostics = await AnalyzeAsync(Wrap("""

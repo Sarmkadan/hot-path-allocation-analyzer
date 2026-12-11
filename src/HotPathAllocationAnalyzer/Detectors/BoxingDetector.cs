@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Operations;
@@ -56,6 +57,24 @@ internal sealed class BoxingDetector : IAllocationDetector
 
         var sourceName = source.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
         var targetName = target.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+        // The compiler calls ToString() on value-type concatenation operands in constrained form, so only types
+        // without their own ToString() override box. Nullable<T> always boxes.
+        if (IsStringConcatenationOperand(conversion) &&
+            source is INamedTypeSymbol { OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T } named)
+        {
+            if (DeclaresToString(named))
+            {
+                return null;
+            }
+
+            return new AllocationFinding(
+                Descriptors.Boxing,
+                conversion.Operand.Syntax.GetLocation(),
+                "boxing",
+                [$"'{sourceName}' has no ToString() override, so concatenation boxes it; override ToString or format it explicitly"]);
+        }
+
         var properties = GenericConstraintProperties(conversion);
         var hint = properties is null
             ? "keep the value strongly typed or use a generic overload"
@@ -110,6 +129,19 @@ internal sealed class BoxingDetector : IAllocationDetector
             "boxing",
             [$"calling '{declaring.Name}.{method.Name}' on '{receiverType.Name}' boxes the receiver; override it on the struct or avoid the call"]);
     }
+
+    private static bool IsStringConcatenationOperand(IConversionOperation conversion) => conversion.Parent switch
+    {
+        IBinaryOperation binary => binary.OperatorKind == BinaryOperatorKind.Add && IsString(binary.Type),
+        ICompoundAssignmentOperation compound => compound.OperatorKind == BinaryOperatorKind.Add && IsString(compound.Type),
+        _ => false,
+    };
+
+    private static bool IsString(ITypeSymbol? type) => type?.SpecialType == SpecialType.System_String;
+
+    private static bool DeclaresToString(INamedTypeSymbol type) =>
+        type.GetMembers("ToString").OfType<IMethodSymbol>().Any(
+            m => m.IsOverride && m.Parameters.IsEmpty && SymbolEqualityComparer.Default.Equals(m.ContainingType, type));
 
     private static bool IsEnumHasFlag(IMethodSymbol method) =>
         method.Name == "HasFlag" && method.ContainingType.SpecialType == SpecialType.System_Enum;
