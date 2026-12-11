@@ -122,6 +122,11 @@ internal static class AnalyzerVerifier
         IReadOnlyList<(string FileName, string Source)>? additionalSources = null) =>
         await GetDiagnosticsAsync(CreateDocument(source, editorConfig, languageVersion, additionalSources));
 
+    /// <summary>
+    /// Returns the source text covered by <paramref name="d"/>, read from the tree the diagnostic points into.
+    /// </summary>
+    public static string SpanText(Diagnostic d) => d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan);
+
     public static async Task<string[]> IdsAsync(
         string source,
         string? editorConfig = null,
