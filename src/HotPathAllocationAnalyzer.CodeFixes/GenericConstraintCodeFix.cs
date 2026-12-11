@@ -160,7 +160,14 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
             return document.Project.Solution;
         }
 
-        var typeParameterName = ChooseName(callee, parameter);
+        // The lookup must use the model of the callee's own document, because the declaration lives in that tree.
+        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        if (semanticModel is null)
+        {
+            return document.Project.Solution;
+        }
+
+        var typeParameterName = ChooseName(callee, parameter, semanticModel, declaration.SpanStart);
         var isNullable = parameterSyntax.Type is NullableTypeSyntax;
         var interfaceType = (isNullable ? ((NullableTypeSyntax)parameterSyntax.Type).ElementType : parameterSyntax.Type).WithoutTrivia();
 
@@ -205,19 +212,51 @@ public sealed class GenericConstraintCodeFix : CodeFixProvider
         return document.WithSyntaxRoot(root.ReplaceNode(declaration, newDeclaration)).Project.Solution;
     }
 
-    private static string ChooseName(IMethodSymbol callee, IParameterSymbol parameter)
+    private static string ChooseName(IMethodSymbol callee, IParameterSymbol parameter, SemanticModel model, int position)
     {
-        var taken = callee.TypeParameters.Select(t => t.Name)
-            .Concat(callee.ContainingType.TypeParameters.Select(t => t.Name))
-            .ToImmutableHashSet(StringComparer.Ordinal);
+        var taken = callee.TypeParameters.Select(t => t.Name).ToImmutableHashSet(StringComparer.Ordinal);
+        for (var type = callee.ContainingType; type is not null; type = type.ContainingType)
+        {
+            taken = taken.Union(type.TypeParameters.Select(t => t.Name));
+        }
 
-        var baseName = "T" + char.ToUpperInvariant(parameter.Name[0]) + parameter.Name.Substring(1);
+        var baseName = "T" + Capitalize(BaseIdentifier(parameter));
         var name = baseName;
-        for (var i = 2; taken.Contains(name); i++)
+        for (var i = 2; taken.Contains(name) || model.LookupSymbols(position, name: name).Length > 0; i++)
         {
             name = baseName + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         return name;
     }
+
+    /// <summary>
+    /// The parameter name without leading underscores, so <c>_filter</c> reads as <c>filter</c>. A parameter that is only
+    /// underscores (a discard-like <c>_</c>) falls back to its interface name, so <c>IFilter _</c> reads as <c>Filter</c>.
+    /// </summary>
+    private static string BaseIdentifier(IParameterSymbol parameter)
+    {
+        var name = parameter.Name.TrimStart('_', '@');
+        if (name.Length > 0)
+        {
+            return name;
+        }
+
+        var typeName = parameter.Type.Name;
+        if (typeName.Length > 2 && typeName[0] == 'I' && char.IsUpper(typeName[1]))
+        {
+            typeName = typeName.Substring(1);
+        }
+
+        return typeName.Length > 0 ? typeName : "Value";
+    }
+
+    /// <summary>
+    /// Uppercases the first character only when it is a single BMP letter. A surrogate pair is left as is, because
+    /// splitting it to uppercase one half would produce an invalid identifier.
+    /// </summary>
+    private static string Capitalize(string text) =>
+        text.Length > 0 && char.IsLetter(text[0]) && !char.IsSurrogate(text[0])
+            ? char.ToUpperInvariant(text[0]) + text.Substring(1)
+            : text;
 }

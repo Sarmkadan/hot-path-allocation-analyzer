@@ -603,4 +603,134 @@ public class CodeFixTests
         Assert.NotNull(result);
         Assert.Contains("private static float Run<TFilter>(TFilter filter, float x) where TFilter : IFilter", result, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task GenericConstraint_UnderscoreParameter_NamesTypeParameterCleanly()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class C
+            {
+                private static float Process(IFilter _filter) => _filter.Apply(1f);
+
+                [HotPath]
+                public float Tick() => Process(new LowPass());
+            }
+            """;
+
+        var result = await ApplyFixAsync(GenericConstraint, source, "HPA002");
+
+        Assert.NotNull(result);
+        Assert.Contains("Process<TFilter>(TFilter _filter)", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GenericConstraint_DiscardLikeParameter_UsesInterfaceName()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class C
+            {
+                private static float Process(IFilter _) => 1f;
+
+                [HotPath]
+                public float Tick() => Process(new LowPass());
+            }
+            """;
+
+        var result = await ApplyFixAsync(GenericConstraint, source, "HPA002");
+
+        Assert.NotNull(result);
+        Assert.Contains("Process<TFilter>(TFilter _)", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GenericConstraint_NameCollidesWithTypeInScope_GetsSuffix()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class TFilter { }
+
+            public class C
+            {
+                private static float Run(IFilter filter, float x) => filter.Apply(x);
+
+                [HotPath]
+                public float Tick(float x) => Run(new LowPass(), x);
+            }
+            """;
+
+        var result = await ApplyFixAsync(GenericConstraint, source, "HPA002");
+
+        Assert.NotNull(result);
+        Assert.Contains("Run<TFilter2>(TFilter2 filter", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GenericConstraint_NestedInGenericOuter_AvoidsOuterTypeParameter()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class Outer<TFilter>
+            {
+                public class C
+                {
+                    private static float Run(IFilter filter, float x) => filter.Apply(x);
+
+                    [HotPath]
+                    public float Tick(float x) => Run(new LowPass(), x);
+                }
+            }
+            """;
+
+        var result = await ApplyFixAsync(GenericConstraint, source, "HPA002");
+
+        Assert.NotNull(result);
+        Assert.Contains("Run<TFilter2>(TFilter2 filter", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GenericConstraint_NonAsciiParameterName_CompilesAfterFix()
+    {
+        var source = """
+            using HotPathAllocation;
+
+            public interface IFilter { float Apply(float x); }
+
+            public struct LowPass : IFilter { public float Apply(float x) => x * 0.5f; }
+
+            public class C
+            {
+                private static float Run(IFilter éfilter, float v) => éfilter.Apply(v);
+
+                [HotPath]
+                public float Tick(float v) => Run(new LowPass(), v);
+            }
+            """;
+
+        var result = await ApplyFixAsync(GenericConstraint, source, "HPA002");
+
+        Assert.NotNull(result);
+        Assert.Contains("Run<TÉfilter>(TÉfilter éfilter, float v) where TÉfilter : IFilter", result, StringComparison.Ordinal);
+    }
 }
