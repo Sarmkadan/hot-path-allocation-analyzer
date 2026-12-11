@@ -91,6 +91,89 @@ public class DetectorTests
     }
 
     [Fact]
+    public async Task Closure_LambdaInsideLambda_CapturingOnlyOuterLambdaLocal_IsClean()
+    {
+        var ids = await IdsAsync(Wrap("""
+                [HotPath]
+                public Func<Func<int>> Make() => () => { int local = 1; return () => local; };
+            """));
+
+        Assert.Empty(ids);
+    }
+
+    [Fact]
+    public async Task Closure_InnerLambdaCapturingHotScopeThroughOuterLambda_ReportsOnceWithoutOuterLocal()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public Func<int, Func<int>> Make(int offset) => a => () => a + offset;
+            """));
+
+        // The outer lambda starts first in the source and captures 'offset' to build the inner closure; the inner lambda is the last one.
+        var ordered = diagnostics.OrderBy(d => d.Location.SourceSpan.Start).ToList();
+        Assert.Equal(2, ordered.Count);
+        Assert.All(ordered, d => Assert.Equal("HPA001", d.Id));
+        var inner = ordered[1].GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("lambda captures 'offset'", inner, StringComparison.Ordinal);
+        Assert.DoesNotContain("'a'", inner, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Closure_LambdaCapturingPrimaryConstructorParameter_ReportsThis()
+    {
+        var diagnostics = await AnalyzeAsync("""
+            using System;
+            using HotPathAllocation;
+
+            public class Subject(int gain)
+            {
+                [HotPath]
+                public Func<int, int> Make() => x => x * gain;
+            }
+            """);
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA001", diagnostic.Id);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("lambda captures 'this'", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("'gain'", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Closure_NonStaticLocalFunctionUsedAsDelegate_ReportsDelegateAllocation()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public Func<int, int> Make(int factor)
+                {
+                    int Scale(int x) => x * factor;
+                    return Scale;
+                }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA001", diagnostic.Id);
+        Assert.Contains("method group 'Scale' binds an instance", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Closure_StaticLocalFunctionMethodGroup_ReportedOnCSharp10()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public Func<int, int> Make()
+                {
+                    static int Twice(int x) => x * 2;
+                    return Twice;
+                }
+            """), languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp10);
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA001", diagnostic.Id);
+        Assert.Contains("method group 'Twice' allocates a delegate before C# 11", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task UnannotatedMethod_IsNeverReported()
     {
         var ids = await IdsAsync(Wrap("""
@@ -651,5 +734,72 @@ public class DetectorTests
             """));
 
         Assert.Equal(["HPA007"], ids);
+    }
+
+    [Fact]
+    public async Task Async_LocalFunction_ReportsHpa007WithName()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public int Run()
+                {
+                    async Task<int> Inner() => await Task.FromResult(1);
+                    return Inner().GetAwaiter().GetResult();
+                }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA007", diagnostic.Id);
+        Assert.Contains("in 'Inner'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Async_AsyncVoidMethod_HintMentionsAsyncVoid()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public async void Fire(Task source) => await source;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA007", diagnostic.Id);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("'Fire'", message, StringComparison.Ordinal);
+        Assert.Contains("async void", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Async_AsyncIAsyncEnumerableIterator_ReportsHpa007WithGenericHint()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public async IAsyncEnumerable<int> Stream()
+                {
+                    yield return 1;
+                    await Task.Yield();
+                }
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA007", diagnostic.Id);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("in 'Stream'", message, StringComparison.Ordinal);
+        Assert.Contains("keep async code outside the hot path", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Async_ValueTaskWithoutBuilder_HintSuggestsPoolingBuilder()
+    {
+        var diagnostics = await AnalyzeAsync(Wrap("""
+                [HotPath]
+                public async ValueTask Read(ValueTask source) => await source;
+            """));
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("HPA007", diagnostic.Id);
+        Assert.Contains(
+            "ValueTask still boxes the state machine on asynchronous completion; add [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]",
+            diagnostic.GetMessage(CultureInfo.InvariantCulture),
+            StringComparison.Ordinal);
     }
 }

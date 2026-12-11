@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace HotPathAllocationAnalyzer.Detectors;
@@ -47,13 +48,8 @@ internal sealed class ClosureCaptureDetector : IAllocationDetector
     private static AllocationFinding? MethodGroup(IDelegateCreationOperation creation, IMethodReferenceOperation reference)
     {
         var method = reference.Method;
-        if (!method.IsStatic || method.MethodKind == MethodKind.LocalFunction)
+        if (!method.IsStatic)
         {
-            if (method.MethodKind == MethodKind.LocalFunction && method.IsStatic)
-            {
-                return null;
-            }
-
             return new AllocationFinding(
                 Descriptors.Closure,
                 reference.Syntax.GetLocation(),
@@ -113,11 +109,11 @@ internal sealed class ClosureCaptureDetector : IAllocationDetector
             };
 
             string? name = null;
-            if (operation is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance })
+            if (operation is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } || IsPrimaryConstructorParameter(symbol))
             {
                 name = "this";
             }
-            else if (symbol is not null && symbol is not ILocalSymbol { IsConst: true } && !IsDeclaredInside(symbol, lambdaSymbol))
+            else if (symbol is not null && symbol is not ILocalSymbol { IsConst: true } && !IsDeclaredInside(symbol, lambdaSymbol) && !IsOwnedByLambda(symbol))
             {
                 name = symbol.Name;
             }
@@ -131,6 +127,15 @@ internal sealed class ClosureCaptureDetector : IAllocationDetector
         names.Sort(System.StringComparer.Ordinal);
         return names;
     }
+
+    // Locals and parameters of any enclosing lambda belong to that lambda, not to the hot method's scope.
+    private static bool IsOwnedByLambda(ISymbol symbol) =>
+        symbol.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction };
+
+    // Primary constructor parameters are read from members through a field, so a lambda that uses one captures 'this'.
+    private static bool IsPrimaryConstructorParameter(ISymbol? symbol) =>
+        symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } } parameter
+        && parameter.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ParameterSyntax { Parent.Parent: TypeDeclarationSyntax });
 
     private static bool IsDeclaredInside(ISymbol symbol, IMethodSymbol lambda)
     {
