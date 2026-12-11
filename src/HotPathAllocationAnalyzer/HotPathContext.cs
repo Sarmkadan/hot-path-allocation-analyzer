@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HotPathAllocationAnalyzer.Detectors;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -117,7 +118,8 @@ internal static class HotPathContext
         {
             var current = stack.Pop();
             yield return current;
-            foreach (var child in current.ChildOperations)
+            // Push in reverse so the first child in source order is popped first (pre-order, source order).
+            foreach (var child in current.ChildOperations.Reverse())
             {
                 stack.Push(child);
             }

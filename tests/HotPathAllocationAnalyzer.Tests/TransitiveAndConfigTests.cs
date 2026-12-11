@@ -46,6 +46,70 @@ public class TransitiveAndConfigTests
     }
 
     [Fact]
+    public async Task Transitive_ReportsFirstAllocationInSourceOrder()
+    {
+        const string source = """
+            using System.Linq;
+            using HotPathAllocation;
+
+            public class Engine
+            {
+                [HotPath]
+                public int Tick(int[] d) => Helper(d);
+
+                private static int Helper(int[] d)
+                {
+                    object o = d.Length;
+                    return d.Sum() + o.GetHashCode();
+                }
+            }
+            """;
+
+        var diagnostic = Assert.Single(await AnalyzeAsync(source, TransitiveOn));
+
+        Assert.Equal("HPA008", diagnostic.Id);
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("(boxing)", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("(LINQ)", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Transitive_FollowsFirstCalleeInSourceOrder()
+    {
+        const string source = """
+            using System.Linq;
+            using HotPathAllocation;
+
+            public class Engine
+            {
+                [HotPath]
+                public int Tick(int[] d) => Helper(d);
+
+                private static int Helper(int[] d)
+                {
+                    var a = First(d);
+                    var b = Second(d);
+                    return a + b;
+                }
+
+                private static int First(int[] d) => d.Sum();
+
+                private static int Second(int[] d)
+                {
+                    object o = 1;
+                    return (int)o;
+                }
+            }
+            """;
+
+        var diagnostic = Assert.Single(await AnalyzeAsync(source, TransitiveOn));
+
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains("Engine.Helper -> Engine.First", message, StringComparison.Ordinal);
+        Assert.Contains("(LINQ)", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Transitive_MaxDepthLimitsTheWalk()
     {
         var config = TransitiveOn + "\nhot_path_allocation.max_depth = 1\n";
